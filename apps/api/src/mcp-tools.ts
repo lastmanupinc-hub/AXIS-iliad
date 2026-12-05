@@ -411,10 +411,12 @@ export const MCP_TOOLS = [
         },
       },
     },
-    outputSchema: {
-      type: "string",
-      description: "Raw UTF-8 artifact content — the exact bytes of the file at path, returned directly as the tool result text, not JSON-wrapped.",
-    },
+    // No outputSchema, deliberately: the result is the artifact's raw UTF-8 text, returned
+    // as the tool's text content, not JSON. The MCP spec requires an outputSchema's
+    // top-level type to be "object", so the old `{ type: "string" }` made strict clients
+    // (Glama's health check) reject the whole tools/list. Wrapping it in an object would
+    // change the raw-bytes contract and require structuredContent; omitting it keeps the
+    // reply byte-for-byte what it was.
     annotations: toolAnnotations("Get Artifact", true, true),
     examples: [
       {
