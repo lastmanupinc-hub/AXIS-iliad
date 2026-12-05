@@ -501,18 +501,27 @@ describe("POST /mcp — tools/list", () => {
     }
   });
 
-  it("every tool outputSchema has top-level object type, except get_artifact (raw file content, not JSON)", async () => {
+  it("every advertised outputSchema has top-level object type (the MCP spec; strict clients reject tools/list otherwise)", async () => {
     for (const tool of MCP_TOOLS as Array<Record<string, unknown>>) {
-      const outputSchema = tool.outputSchema as Record<string, unknown>;
-      expect(outputSchema).toBeDefined();
       if (tool.name === "get_artifact") {
-        // get_artifact returns the artifact's raw bytes directly as the tool result
-        // text — never a JSON-encoded object (H4.1 finding: it used to advertise a
-        // fake {content: string} wrapper solely to satisfy this same object-type rule).
-        expect(outputSchema.type).toBe("string");
+        // get_artifact returns the artifact's raw bytes as the tool result text, never a
+        // JSON object, so it advertises no outputSchema at all rather than a non-object one.
+        expect(tool.outputSchema, "get_artifact must not advertise an outputSchema").toBeUndefined();
         continue;
       }
+      const outputSchema = tool.outputSchema as Record<string, unknown>;
+      expect(outputSchema, `${String(tool.name)} outputSchema`).toBeDefined();
       expect(outputSchema.type, `${String(tool.name)} outputSchema.type must be object`).toBe("object");
+    }
+  });
+
+  it("tools/list over the wire: any outputSchema that is present is an object schema", async () => {
+    const r = await post("/mcp", { jsonrpc: "2.0", id: 8, method: "tools/list" });
+    const tools = ((r.data as Record<string, unknown>).result as { tools: Array<Record<string, unknown>> }).tools;
+    expect(tools.length).toBeGreaterThan(0);
+    for (const tool of tools) {
+      if (tool.outputSchema === undefined) continue;
+      expect((tool.outputSchema as Record<string, unknown>).type, `${String(tool.name)} outputSchema.type`).toBe("object");
     }
   });
 
