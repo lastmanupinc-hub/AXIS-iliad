@@ -1,4 +1,4 @@
-import { randomBytes, createHash, createCipheriv, createDecipheriv } from "node:crypto";
+import { randomBytes, createHash, createCipheriv, createDecipheriv, timingSafeEqual } from "node:crypto";
 import { sql } from "./pg.js";
 import { createAccount, getAccountByEmail, createApiKey, markAccountEmailVerified, revokeAccountAccessSurfaces } from "./billing-store.js";
 import type { Account } from "./billing-types.js";
@@ -47,7 +47,13 @@ function handoffKey(code: string): Buffer {
   return createHash("sha256").update(`axis-handoff-key\n${code}`).digest();
 }
 
-export async function createAuthCode(rawKey: string): Promise<string> {
+/**
+ * F12 (bug check): a code minted with `browserNonce` is redeemable only by a
+ * request that presents the same nonce (the HttpOnly cookie the callback set
+ * on the browser that completed the sign-in), so a code lifted from one
+ * browser's address bar and planted in another's cannot sign that browser in.
+ */
+export async function createAuthCode(rawKey: string, opts: { browserNonce?: string } = {}): Promise<string> {
   const now = Date.now();
   await sql.run("DELETE FROM oauth_handoff_codes WHERE expires_at < ?", [new Date(now).toISOString()]); // lazy sweep
   const code = randomBytes(32).toString("hex");
@@ -55,23 +61,29 @@ export async function createAuthCode(rawKey: string): Promise<string> {
   const cipher = createCipheriv("aes-256-gcm", handoffKey(code), iv);
   const ct = Buffer.concat([cipher.update(rawKey, "utf8"), cipher.final()]);
   const sealed = Buffer.concat([iv, cipher.getAuthTag(), ct]).toString("base64");
+  const nonceHash = opts.browserNonce ? createHash("sha256").update(opts.browserNonce).digest("hex") : null;
   await sql.run(
-    "INSERT INTO oauth_handoff_codes (code_id, sealed, created_at, expires_at) VALUES (?, ?, ?, ?)",
-    [handoffId(code), sealed, new Date(now).toISOString(), new Date(now + AUTH_CODE_TTL_MS).toISOString()],
+    "INSERT INTO oauth_handoff_codes (code_id, sealed, created_at, expires_at, nonce_hash) VALUES (?, ?, ?, ?, ?)",
+    [handoffId(code), sealed, new Date(now).toISOString(), new Date(now + AUTH_CODE_TTL_MS).toISOString(), nonceHash],
   );
   return code;
 }
 
 /** Consume a one-time code, returning the raw API key once (or null if unknown/expired/used). */
-export async function consumeAuthCode(code: string): Promise<string | null> {
+export async function consumeAuthCode(code: string, opts: { browserNonce?: string | null } = {}): Promise<string | null> {
   if (typeof code !== "string" || !code) return null;
+  // Deleted before any check: a code is spent by its first presentation, right or wrong.
   const { rows } = await sql.run(
-    "DELETE FROM oauth_handoff_codes WHERE code_id = ? RETURNING sealed, expires_at",
+    "DELETE FROM oauth_handoff_codes WHERE code_id = ? RETURNING sealed, expires_at, nonce_hash",
     [handoffId(code)],
   );
-  const row = rows[0] as { sealed: string; expires_at: string } | undefined;
+  const row = rows[0] as { sealed: string; expires_at: string; nonce_hash: string | null } | undefined;
   if (!row) return null;
   if (Date.parse(row.expires_at) < Date.now()) return null;
+  if (row.nonce_hash) {
+    const presented = opts.browserNonce ? createHash("sha256").update(opts.browserNonce).digest() : null;
+    if (!presented || !timingSafeEqual(presented, Buffer.from(row.nonce_hash, "hex"))) return null;
+  }
   try {
     const buf = Buffer.from(row.sealed, "base64");
     const decipher = createDecipheriv("aes-256-gcm", handoffKey(code), buf.subarray(0, 12));

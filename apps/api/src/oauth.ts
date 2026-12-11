@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { randomBytes } from "node:crypto";
 import { sendJSON, sendError, readBody } from "./router.js";
 import { ErrorCode, log } from "./logger.js";
 import { SESSION_COOKIE, readSessionCookie, ADMIN_COOKIE, readAdminCookie, constantTimeEqual } from "./billing.js";
@@ -63,6 +64,49 @@ function sessionCookie(value: string, maxAgeSeconds: number, webAppUrl: string):
   ].filter(Boolean).join("; ");
 }
 
+/**
+ * F12 (bug check): login CSRF. The OAuth `state` was checked only against the
+ * server's table, so a state minted for an attacker's browser completed a
+ * callback in a victim's browser; and the hand-off code in the redirect URL
+ * could be lifted and replayed in another browser. Both are now bound to the
+ * browser: the start sets `state` in an HttpOnly cookie the callback must
+ * match, and the callback sets a random nonce cookie the hand-off code is
+ * sealed to (createAuthCode's browserNonce). Path-scoped to /v1/auth, Lax (a
+ * top-level navigation back from GitHub/Google carries it; the web app's
+ * same-site credentialed fetch to /v1/auth/exchange carries the nonce).
+ */
+const OAUTH_STATE_COOKIE = "axis_oauth_state";
+const OAUTH_HANDOFF_COOKIE = "axis_oauth_handoff";
+const OAUTH_STATE_MAX_AGE_S = 10 * 60;
+const OAUTH_HANDOFF_MAX_AGE_S = 2 * 60;
+
+function oauthCookie(name: string, value: string, maxAgeSeconds: number, secure: boolean): string {
+  return [
+    `${name}=${value}`,
+    "HttpOnly",
+    "SameSite=Lax",
+    "Path=/v1/auth",
+    `Max-Age=${maxAgeSeconds}`,
+    secure ? "Secure" : "",
+  ].filter(Boolean).join("; ");
+}
+
+function readCookie(req: IncomingMessage, name: string): string | null {
+  const header = req.headers.cookie;
+  if (!header) return null;
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq !== -1 && part.slice(0, eq).trim() === name) return decodeURIComponent(part.slice(eq + 1).trim()) || null;
+  }
+  return null;
+}
+
+/** True when the callback's `state` is the one this browser was given at the start. */
+function stateMatchesBrowser(req: IncomingMessage, state: string): boolean {
+  const cookie = readCookie(req, OAUTH_STATE_COOKIE);
+  return cookie !== null && constantTimeEqual(cookie, state);
+}
+
 /** GET /v1/auth/github — initiate GitHub OAuth flow */
 export async function handleGitHubOAuthStart(
   _req: IncomingMessage,
@@ -76,7 +120,7 @@ export async function handleGitHubOAuthStart(
 
   const state = await createOAuthState();
   const url = getGitHubAuthUrl(clientId, callbackUrl, state);
-  res.writeHead(302, { Location: url });
+  res.writeHead(302, { Location: url, "Set-Cookie": oauthCookie(OAUTH_STATE_COOKIE, state, OAUTH_STATE_MAX_AGE_S, callbackUrl.startsWith("https://")) });
   res.end();
 }
 
@@ -109,7 +153,11 @@ export async function handleGitHubOAuthCallback(
     return;
   }
 
-  // Validate CSRF state
+  // Validate CSRF state: issued by this server AND to this browser (F12).
+  if (!stateMatchesBrowser(req, state)) {
+    sendError(res, 400, ErrorCode.INVALID_FORMAT, "OAuth state does not match this browser; start the sign-in again");
+    return;
+  }
   if (!(await consumeOAuthState(state))) {
     sendError(res, 400, ErrorCode.INVALID_FORMAT, "Invalid or expired OAuth state");
     return;
@@ -156,7 +204,9 @@ export async function handleGitHubOAuthCallback(
 
     // Hand the key to the web app via a one-time code, NOT the URL — so the raw
     // key never appears in the address bar, browser history, Referer, or logs.
-    const handoffCode = await createAuthCode(rawKey);
+    const browserNonce = randomBytes(32).toString("hex");
+    const handoffCode = await createAuthCode(rawKey, { browserNonce });
+    const secureCookies = callbackUrl.startsWith("https://");
     const redirectUrl = new URL("/account", webAppUrl);
     redirectUrl.searchParams.set("code", handoffCode);
     redirectUrl.searchParams.set("login", "github");
@@ -166,6 +216,10 @@ export async function handleGitHubOAuthCallback(
       Location: redirectUrl.toString(),
       "Referrer-Policy": "no-referrer",
       "Cache-Control": "no-store",
+      "Set-Cookie": [
+        oauthCookie(OAUTH_STATE_COOKIE, "", 0, secureCookies),
+        oauthCookie(OAUTH_HANDOFF_COOKIE, browserNonce, OAUTH_HANDOFF_MAX_AGE_S, secureCookies),
+      ],
     });
     res.end();
   } catch (err) {
@@ -188,7 +242,7 @@ export async function handleGoogleOAuthStart(
 
   const state = await createOAuthState();
   const url = getGoogleAuthUrl(clientId, callbackUrl, state);
-  res.writeHead(302, { Location: url });
+  res.writeHead(302, { Location: url, "Set-Cookie": oauthCookie(OAUTH_STATE_COOKIE, state, OAUTH_STATE_MAX_AGE_S, callbackUrl.startsWith("https://")) });
   res.end();
 }
 
@@ -221,7 +275,11 @@ export async function handleGoogleOAuthCallback(
     return;
   }
 
-  // Validate CSRF state
+  // Validate CSRF state: issued by this server AND to this browser (F12).
+  if (!stateMatchesBrowser(req, state)) {
+    sendError(res, 400, ErrorCode.INVALID_FORMAT, "OAuth state does not match this browser; start the sign-in again");
+    return;
+  }
   if (!(await consumeOAuthState(state))) {
     sendError(res, 400, ErrorCode.INVALID_FORMAT, "Invalid or expired OAuth state");
     return;
@@ -241,7 +299,9 @@ export async function handleGoogleOAuthCallback(
 
     // Hand the key to the web app via a one-time code, NOT the URL — so the raw
     // key never appears in the address bar, browser history, Referer, or logs.
-    const handoffCode = await createAuthCode(rawKey);
+    const browserNonce = randomBytes(32).toString("hex");
+    const handoffCode = await createAuthCode(rawKey, { browserNonce });
+    const secureCookies = callbackUrl.startsWith("https://");
     const redirectUrl = new URL("/account", webAppUrl);
     redirectUrl.searchParams.set("code", handoffCode);
     redirectUrl.searchParams.set("login", "google");
@@ -250,6 +310,10 @@ export async function handleGoogleOAuthCallback(
       Location: redirectUrl.toString(),
       "Referrer-Policy": "no-referrer",
       "Cache-Control": "no-store",
+      "Set-Cookie": [
+        oauthCookie(OAUTH_STATE_COOKIE, "", 0, secureCookies),
+        oauthCookie(OAUTH_HANDOFF_COOKIE, browserNonce, OAUTH_HANDOFF_MAX_AGE_S, secureCookies),
+      ],
     });
     res.end();
   } catch (err) {
@@ -276,7 +340,7 @@ export async function handleOAuthExchange(
     sendError(res, 400, ErrorCode.MISSING_FIELD, "code is required");
     return;
   }
-  const rawKey = await consumeAuthCode(code);
+  const rawKey = await consumeAuthCode(code, { browserNonce: readCookie(req, OAUTH_HANDOFF_COOKIE) });
   if (!rawKey) {
     sendError(res, 400, ErrorCode.INVALID_FORMAT, "Invalid or expired code");
     return;
@@ -293,6 +357,8 @@ export async function handleOAuthExchange(
   const resolved = await resolveApiKey(rawKey);
   const ownerCookie = await ownerAdminCookieFor(resolved?.account, webAppUrl);
   if (ownerCookie) cookies.push(ownerCookie);
+  // The hand-off nonce is spent with its code.
+  cookies.push(oauthCookie(OAUTH_HANDOFF_COOKIE, "", 0, webAppUrl.startsWith("https://")));
   res.setHeader("Set-Cookie", cookies);
   sendJSON(res, 200, { api_key: rawKey });
 }

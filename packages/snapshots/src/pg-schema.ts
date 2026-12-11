@@ -1043,6 +1043,13 @@ CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_
 );
 CREATE INDEX IF NOT EXISTS idx_oauth_handoff_codes_expires ON oauth_handoff_codes(expires_at);`,
   },
+  {
+    // Login CSRF (bug check F12, 2026-12-10): a hand-off code is bound to the browser that completed the sign-in by
+    // the SHA-256 of a nonce held there in an HttpOnly cookie; NULL for codes minted without one.
+    version: 52,
+    name: "oauth_handoff_codes_nonce",
+    sql: `ALTER TABLE oauth_handoff_codes ADD COLUMN IF NOT EXISTS nonce_hash TEXT;`,
+  },
 ];
 
 /**

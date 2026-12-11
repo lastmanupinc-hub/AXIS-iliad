@@ -44,6 +44,12 @@ async function req(method: string, path: string, body?: unknown, extraHeaders?: 
   });
 }
 
+/** The hand-off nonce cookie a callback set (F12), as a Cookie header value. */
+function handoffCookieOf(r: Res): string {
+  const m = /axis_oauth_handoff=([^;]+)/.exec(r.headers["set-cookie"] ?? "");
+  return m ? `axis_oauth_handoff=${m[1]}` : "";
+}
+
 describe("OAuth API routes", () => {
   beforeAll(async () => {
     await resetTestDb();
@@ -127,7 +133,7 @@ describe("OAuth API routes", () => {
     process.env.GITHUB_CLIENT_ID = "test-id";
     process.env.GITHUB_CLIENT_SECRET = "test-secret";
     try {
-      const res = await req("GET", "/v1/auth/github/callback?code=abc&state=bad-state");
+      const res = await req("GET", "/v1/auth/github/callback?code=abc&state=bad-state", undefined, { Cookie: "axis_oauth_state=bad-state" });
       expect(res.status).toBe(400);
       expect(res.data).toContain("Invalid or expired OAuth state");
     } finally {
@@ -180,7 +186,7 @@ describe("OAuth API routes", () => {
     } as Response);
 
     try {
-      const res = await req("GET", `/v1/auth/github/callback?code=valid_code&state=${state}`);
+      const res = await req("GET", `/v1/auth/github/callback?code=valid_code&state=${state}`, undefined, { Cookie: `axis_oauth_state=${state}` });
       expect(res.status).toBe(302);
       expect(res.headers.location).toContain("http://localhost:3000/account?");
       expect(res.headers.location).toContain("code=");
@@ -195,7 +201,7 @@ describe("OAuth API routes", () => {
 
       // The one-time code exchanges (exactly once) for the real API key.
       const handoff = new URL(res.headers.location).searchParams.get("code")!;
-      const exch = await req("POST", "/v1/auth/exchange", { code: handoff });
+      const exch = await req("POST", "/v1/auth/exchange", { code: handoff }, { Cookie: handoffCookieOf(res) });
       expect(exch.status).toBe(200);
       expect(JSON.parse(exch.data).api_key).toMatch(/^axis_/);
 
@@ -211,8 +217,62 @@ describe("OAuth API routes", () => {
       expect(JSON.parse(who.data).anonymous).toBe(false);
       expect(JSON.parse(who.data).account_id).toBe(acct!.account_id);
 
-      const again = await req("POST", "/v1/auth/exchange", { code: handoff });
+      const again = await req("POST", "/v1/auth/exchange", { code: handoff }, { Cookie: handoffCookieOf(res) });
       expect(again.status).toBe(400); // single-use
+    } finally {
+      fetchSpy.mockRestore();
+      delete process.env.GITHUB_CLIENT_ID;
+      delete process.env.GITHUB_CLIENT_SECRET;
+      delete process.env.AXIS_WEB_URL;
+    }
+  });
+
+  // ─── F12: login CSRF — state and hand-off code are bound to the browser ───
+  it("F12: the start sets the state in an HttpOnly cookie scoped to /v1/auth", async () => {
+    process.env.GITHUB_CLIENT_ID = "test-client-id";
+    try {
+      const res = await req("GET", "/v1/auth/github");
+      const state = new URL(res.headers.location).searchParams.get("state")!;
+      expect(res.headers["set-cookie"]).toContain(`axis_oauth_state=${state}`);
+      expect(res.headers["set-cookie"]).toContain("HttpOnly");
+      expect(res.headers["set-cookie"]).toContain("Path=/v1/auth");
+    } finally {
+      delete process.env.GITHUB_CLIENT_ID;
+    }
+  });
+
+  it("F12: a callback whose state was issued to ANOTHER browser is refused (no cookie, or a different one)", async () => {
+    process.env.GITHUB_CLIENT_ID = "test-id";
+    process.env.GITHUB_CLIENT_SECRET = "test-secret";
+    try {
+      const state = await createOAuthState();
+      const noCookie = await req("GET", `/v1/auth/github/callback?code=valid_code&state=${state}`);
+      expect(noCookie.status).toBe(400);
+      const other = await req("GET", `/v1/auth/github/callback?code=valid_code&state=${state}`, undefined, { Cookie: "axis_oauth_state=someone-elses-state" });
+      expect(other.status).toBe(400);
+    } finally {
+      delete process.env.GITHUB_CLIENT_ID;
+      delete process.env.GITHUB_CLIENT_SECRET;
+    }
+  });
+
+  it("F12: a hand-off code lifted from one browser cannot sign in another (no nonce cookie -> 400, and the code is spent)", async () => {
+    process.env.GITHUB_CLIENT_ID = "test-id";
+    process.env.GITHUB_CLIENT_SECRET = "test-secret";
+    process.env.AXIS_WEB_URL = "http://localhost:3000";
+    const state = await createOAuthState();
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    fetchSpy.mockResolvedValueOnce({ ok: true, json: async () => ({ access_token: "gho_f12", token_type: "bearer", scope: "read:user" }) } as Response);
+    fetchSpy.mockResolvedValueOnce({ ok: true, json: async () => ({ id: 12012, login: "f12", name: "F12", email: "f12@example.com" }) } as Response);
+    try {
+      const res = await req("GET", `/v1/auth/github/callback?code=valid_code&state=${state}`, undefined, { Cookie: `axis_oauth_state=${state}` });
+      expect(res.status).toBe(302);
+      expect(res.headers["set-cookie"]).toContain("axis_oauth_handoff=");
+      const handoff = new URL(res.headers.location).searchParams.get("code")!;
+      const victim = await req("POST", "/v1/auth/exchange", { code: handoff });
+      expect(victim.status).toBe(400);
+      const owner = await req("POST", "/v1/auth/exchange", { code: handoff }, { Cookie: handoffCookieOf(res) });
+      expect(owner.status).toBe(400); // spent by its first presentation
     } finally {
       fetchSpy.mockRestore();
       delete process.env.GITHUB_CLIENT_ID;
@@ -247,7 +307,7 @@ describe("OAuth API routes", () => {
     } as Response);
 
     try {
-      const res = await req("GET", `/v1/auth/github/callback?code=valid_code&state=${state}`);
+      const res = await req("GET", `/v1/auth/github/callback?code=valid_code&state=${state}`, undefined, { Cookie: `axis_oauth_state=${state}` });
 
       // The whole point: a failed token store must NOT become a failed login.
       expect(res.status).toBe(302);
@@ -258,7 +318,7 @@ describe("OAuth API routes", () => {
       const acct = await getAccountByGitHubId("987654");
       expect(acct).toBeDefined();
       const handoff = new URL(res.headers.location).searchParams.get("code")!;
-      const exch = await req("POST", "/v1/auth/exchange", { code: handoff });
+      const exch = await req("POST", "/v1/auth/exchange", { code: handoff }, { Cookie: handoffCookieOf(res) });
       expect(exch.status).toBe(200);
       expect(JSON.parse(exch.data).api_key).toMatch(/^axis_/);
     } finally {
@@ -284,7 +344,7 @@ describe("OAuth API routes", () => {
     } as Response);
 
     try {
-      const res = await req("GET", `/v1/auth/github/callback?code=bad_code&state=${state}`);
+      const res = await req("GET", `/v1/auth/github/callback?code=bad_code&state=${state}`, undefined, { Cookie: `axis_oauth_state=${state}` });
       expect(res.status).toBe(302);
       expect(res.headers.location).toContain("error=");
       expect(res.headers.location).toContain("token%20exchange%20failed");
@@ -304,7 +364,7 @@ describe("OAuth API routes", () => {
     fetchSpy.mockRejectedValueOnce("string-error");
 
     try {
-      const res = await req("GET", `/v1/auth/github/callback?code=x&state=${state}`);
+      const res = await req("GET", `/v1/auth/github/callback?code=x&state=${state}`, undefined, { Cookie: `axis_oauth_state=${state}` });
       expect(res.status).toBe(302);
       expect(res.headers.location).toContain("error=OAuth%20exchange%20failed");
     } finally {
@@ -341,10 +401,10 @@ describe("OAuth API routes", () => {
     } as Response);
 
     try {
-      const callback = await req("GET", `/v1/auth/github/callback?code=owner_code&state=${state}`);
+      const callback = await req("GET", `/v1/auth/github/callback?code=owner_code&state=${state}`, undefined, { Cookie: `axis_oauth_state=${state}` });
       expect(callback.status).toBe(302);
       const handoff = new URL(callback.headers.location).searchParams.get("code")!;
-      const exch = await req("POST", "/v1/auth/exchange", { code: handoff });
+      const exch = await req("POST", "/v1/auth/exchange", { code: handoff }, { Cookie: handoffCookieOf(callback) });
       expect(exch.status).toBe(200);
 
       const setCookie = exch.headers["set-cookie"];
@@ -390,9 +450,9 @@ describe("OAuth API routes", () => {
     } as Response);
 
     try {
-      const callback = await req("GET", `/v1/auth/github/callback?code=other_code&state=${state}`);
+      const callback = await req("GET", `/v1/auth/github/callback?code=other_code&state=${state}`, undefined, { Cookie: `axis_oauth_state=${state}` });
       const handoff = new URL(callback.headers.location).searchParams.get("code")!;
-      const exch = await req("POST", "/v1/auth/exchange", { code: handoff });
+      const exch = await req("POST", "/v1/auth/exchange", { code: handoff }, { Cookie: handoffCookieOf(callback) });
       expect(exch.status).toBe(200);
       const setCookie = exch.headers["set-cookie"];
       expect(setCookie).toContain("axis_session=");
@@ -438,7 +498,7 @@ describe("OAuth API routes", () => {
     process.env.GOOGLE_CLIENT_ID = "test-id";
     process.env.GOOGLE_CLIENT_SECRET = "test-secret";
     try {
-      const res = await req("GET", "/v1/auth/google/callback?code=abc&state=bad-state");
+      const res = await req("GET", "/v1/auth/google/callback?code=abc&state=bad-state", undefined, { Cookie: "axis_oauth_state=bad-state" });
       expect(res.status).toBe(400);
       expect(res.data).toContain("Invalid or expired OAuth state");
     } finally {
@@ -465,7 +525,7 @@ describe("OAuth API routes", () => {
     } as Response);
 
     try {
-      const res = await req("GET", `/v1/auth/google/callback?code=valid_code&state=${state}`);
+      const res = await req("GET", `/v1/auth/google/callback?code=valid_code&state=${state}`, undefined, { Cookie: `axis_oauth_state=${state}` });
       expect(res.status).toBe(302);
       expect(res.headers.location).toContain("http://localhost:3000/account?");
       expect(res.headers.location).toContain("code=");
@@ -479,7 +539,7 @@ describe("OAuth API routes", () => {
 
       // One-time code exchanges for the real key + sets the HttpOnly cookie.
       const handoff = new URL(res.headers.location).searchParams.get("code")!;
-      const exch = await req("POST", "/v1/auth/exchange", { code: handoff });
+      const exch = await req("POST", "/v1/auth/exchange", { code: handoff }, { Cookie: handoffCookieOf(res) });
       expect(exch.status).toBe(200);
       expect(JSON.parse(exch.data).api_key).toMatch(/^axis_/);
       expect(exch.headers["set-cookie"]).toContain("axis_session=");
@@ -500,7 +560,7 @@ describe("OAuth API routes", () => {
     fetchSpy.mockResolvedValueOnce({ ok: false, status: 400 } as Response);
 
     try {
-      const res = await req("GET", `/v1/auth/google/callback?code=bad_code&state=${state}`);
+      const res = await req("GET", `/v1/auth/google/callback?code=bad_code&state=${state}`, undefined, { Cookie: `axis_oauth_state=${state}` });
       expect(res.status).toBe(302);
       expect(res.headers.location).toContain("error=");
       expect(res.headers.location).toContain("token%20exchange%20failed");
