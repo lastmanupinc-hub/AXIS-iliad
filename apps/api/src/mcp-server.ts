@@ -566,6 +566,10 @@ export async function dispatch(
               const cap = PLANNED_CAPABILITIES.find(c => c.name === canonicalToolName);
               if (cap) { text = runPlannedCapability(cap); break; }
             }
+            // Bug check F13: nothing ran, so the Idempotency-Key claim taken above
+            // is released (else it stays pending and a corrected retry with the
+            // same key answers "in progress" until the stale-claim window ends).
+            if (idempotencyKey && auth.account) await releaseIdempotencyClaim(req);
             return rpcErr(id, RPC_INVALID_PARAMS, `Unknown tool: ${toolName}`);
           }
         }

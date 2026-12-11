@@ -146,3 +146,26 @@ describe("MCP idempotency (dispatch)", () => {
     });
   });
 });
+
+// Bug check F13: an unknown tool name took the Idempotency-Key claim and the
+// switch's default branch returned without releasing it, so the corrected
+// retry with the same key answered "already being processed".
+describe("unknown tool releases its Idempotency-Key claim (F13)", () => {
+  it("a same-key retry after an unknown-tool error runs normally", async () => {
+    await resetTestDb();
+    await resetAnalyticsForTests();
+    const acct = await createAccount("Idem F13", "idem-f13@example.com", "paid");
+    const key = (await createApiKey(acct.account_id)).rawKey;
+
+    const bad = (await dispatch("tools/call", { name: "no_such_tool_f13", arguments: ARGS }, 1, mockReq(key, "key-F13"))) as {
+      error?: { message: string };
+    };
+    expect(bad.error?.message).toContain("Unknown tool");
+
+    // Same key, same args, the right tool name: must run, not "in progress".
+    const retry = resultOf(await dispatch("tools/call", { name: "iliad_analytics", arguments: ARGS }, 2, mockReq(key, "key-F13")));
+    const text = (retry.content as Array<{ text: string }>)[0].text;
+    expect(text).not.toContain("already being processed");
+    expect(retry.isError).toBeFalsy();
+  });
+});
