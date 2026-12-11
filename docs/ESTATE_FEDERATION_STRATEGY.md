@@ -347,9 +347,10 @@ never billed. Therefore:
 
 ### 3.4 Pre-payment paths and the one-shot agent
 
-On the plan-credit rail, authorize is preview-only (`mcp-runtime.ts:284-317`
-"never reserves or moves money") and capture follows success — Foundry-down
-costs the agent nothing. But the H1 in-band cash gate and x402 both collect
+On the plan-credit rail, authorize reserves the call's credits under the
+per-account lock and MCP dispatch puts back any reservation a call never
+captured (bug check F7, 2026-12-10), so capture still follows success —
+Foundry-down costs the agent nothing. But the H1 in-band cash gate and x402 both collect
 **before** dispatch, and compensation is lazy (granted on the account's next
 call — `mcp-server.ts:462-490`): a one-shot agent paying cash for a proxy
 call while Foundry is down is charged and never automatically made whole.

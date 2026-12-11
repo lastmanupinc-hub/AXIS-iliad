@@ -45,6 +45,7 @@ import {
   gateIdempotency,
   resolveIdempotencyClaim,
   releaseIdempotencyClaim,
+  releaseUncapturedMcpCharges,
   METERED_MCP_TOOLS,
   type RpcSuccess,
   type RpcError,
@@ -637,6 +638,10 @@ export async function dispatch(
             ...(compensation ? { _compensation: compensation } : {}),
           },
         );
+      } finally {
+        // F7: credits reserved at authorize by a tool that never captured them
+        // (it threw, returned an error, or chose not to charge) go back.
+        await releaseUncapturedMcpCharges(req);
       }
     }
 

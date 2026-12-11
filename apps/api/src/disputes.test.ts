@@ -24,6 +24,7 @@ import {
 } from "@axis/snapshots";
 import type { DisputeClient, StripeRepresentmentEvidence } from "@axis/agentic-compliance";
 import { Router } from "./router.js";
+import { releaseUncapturedMcpCharges } from "./mcp-runtime.js";
 import { startTestServer } from "./test-helpers.js";
 import { handleStripeWebhook } from "./stripe.js";
 import {
@@ -437,9 +438,13 @@ describe("runAssembleRepresentment (metered MCP tool)", () => {
     const acc = await createAccount("Rep Unbilled", "rep-unbilled@test.com", "free");
     const { rawKey } = await createApiKey(acc.account_id, "test");
     const before = await getUsageCreditSummary(acc.account_id, "free");
+    const req = reqWithKey(rawKey);
     await expect(
-      runAssembleRepresentment({ dispute_id: "dp_never" }, reqWithKey(rawKey), { client: null }),
+      runAssembleRepresentment({ dispute_id: "dp_never" }, req, { client: null }),
     ).rejects.toThrow("Dispute not found");
+    // F7: authorize reserved the credits; MCP dispatch puts back an uncaptured
+    // reservation after every tools/call -- done here as dispatch does.
+    await releaseUncapturedMcpCharges(req);
     const after = await getUsageCreditSummary(acc.account_id, "free");
     expect(after.included_credits_used).toBe(before.included_credits_used);
   });

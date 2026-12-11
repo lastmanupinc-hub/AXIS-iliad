@@ -14,9 +14,18 @@ vi.mock("./billing.js", async (importOriginal) => {
 
 vi.mock("@axis/snapshots", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@axis/snapshots")>();
+  const previewUsageCreditsMock = vi.fn(async (..._a: unknown[]) => ({ effective_overage_cents: 0 }));
   return {
     ...actual,
-    previewUsageCredits: vi.fn(async () => ({ effective_overage_cents: 0 })),
+    previewUsageCredits: previewUsageCreditsMock,
+    // F7: authorize RESERVES (consume under the lock) instead of previewing; the
+    // reservation's charge follows the preview mock, so overage scenarios set on
+    // previewUsageCredits still drive authorize, and "charged once" is one reserve.
+    reserveUsageCredits: vi.fn(async (account_id: string, ...rest: unknown[]) => ({
+      charge: await previewUsageCreditsMock(account_id, ...rest),
+      reservation: { account_id, month_key: "2026-01", ledger_entry_id: "le_test", included_credits_applied: 0 },
+    })),
+    releaseUsageCredits: vi.fn(async () => true),
     consumeUsageCredits: vi.fn(async () => ({ effective_overage_cents: 0 })),
   };
 });
@@ -244,6 +253,7 @@ describe("runVectorDatabase — lite namespace cap (1k vectors)", () => {
   beforeEach(() => {
     vi.mocked(snapshots.previewUsageCredits).mockClear();
     vi.mocked(snapshots.consumeUsageCredits).mockClear();
+    vi.mocked(snapshots.reserveUsageCredits).mockClear();
   });
 
   it("rejects a lite upsert that would push the namespace past 1,000 — nothing written, never charged", async () => {
@@ -265,7 +275,7 @@ describe("runVectorDatabase — lite namespace cap (1k vectors)", () => {
     );
     expect(out.upserted).toBe(5);
     expect(out.total_in_namespace).toBe(1000);
-    expect(snapshots.consumeUsageCredits).toHaveBeenCalledTimes(1);
+    expect(snapshots.reserveUsageCredits).toHaveBeenCalledTimes(1);
   });
 
   it("standard mode is unaffected by the lite cap (crosses 1,000 freely)", async () => {
@@ -275,7 +285,7 @@ describe("runVectorDatabase — lite namespace cap (1k vectors)", () => {
     );
     expect(out.upserted).toBe(3);
     expect(out.total_in_namespace).toBe(1001);
-    expect(snapshots.consumeUsageCredits).toHaveBeenCalledTimes(1);
+    expect(snapshots.reserveUsageCredits).toHaveBeenCalledTimes(1);
   });
 
   // H-Phase-A cycle 9: the tests above prove enforcement is correct, but

@@ -19,9 +19,18 @@ import { fileURLToPath } from "node:url";
 // directly are overridden.
 vi.mock("@axis/snapshots", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@axis/snapshots")>();
+  const previewUsageCredits = vi.fn(async (..._a: unknown[]) => ({ effective_overage_cents: 0 }));
   return {
     ...actual,
-    previewUsageCredits: vi.fn(async () => ({ effective_overage_cents: 0 })),
+    previewUsageCredits,
+    // F7: authorize RESERVES (consume under the lock) instead of previewing. The
+    // reservation's charge follows whatever a test set on previewUsageCredits, so
+    // every overage scenario below drives authorize exactly as before.
+    reserveUsageCredits: vi.fn(async (account_id: string, ...rest: unknown[]) => ({
+      charge: await previewUsageCredits(account_id, ...rest),
+      reservation: { account_id, month_key: "2026-01", ledger_entry_id: "le_test", included_credits_applied: 0 },
+    })),
+    releaseUsageCredits: vi.fn(async () => true),
     consumeUsageCredits: vi.fn(async () => ({ effective_overage_cents: 0 })),
     consumeFreeCall: vi.fn(async () => false),
     recordPaidCall: vi.fn(async () => undefined),
@@ -678,14 +687,16 @@ describe("No-double-charge, real dispatch — the REAL runWebSearch honors the s
     // in payment_receipts, written by the gate.
     const searchResult = await runWebSearch({ operation: "search", query: "x" }, req);
     expect(typeof searchResult).toBe("string");
-    expect(snapshots.consumeUsageCredits).toHaveBeenCalledOnce();
+    // F7: the usage is drawn at authorize (a reservation), kept by capture.
+    expect(snapshots.reserveUsageCredits).toHaveBeenCalledOnce();
+    expect(snapshots.consumeUsageCredits).not.toHaveBeenCalled();
 
     // index is a free op — runWebSearch never calls authorizeMcpToolCredits for it, so
     // it must stay free even on the SAME settled request (the marker isn't a blanket
     // flag; it only affects behavior at an actual charge site).
     const indexResult = await runWebSearch({ operation: "index", document: { doc_id: "d1", content: "hello world" } }, req);
     expect(typeof indexResult).toBe("string");
-    expect(snapshots.consumeUsageCredits).toHaveBeenCalledOnce(); // unchanged — still just the one search call
+    expect(snapshots.reserveUsageCredits).toHaveBeenCalledOnce(); // unchanged — still just the one search call
   });
 });
 

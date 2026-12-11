@@ -4,6 +4,9 @@ import {
   createReferralCode,
   previewUsageCredits,
   consumeUsageCredits,
+  reserveUsageCredits,
+  releaseUsageCredits,
+  type UsageCreditReservation,
   getIdempotentResult,
   claimIdempotencyKey,
   completeIdempotencyKey,
@@ -224,6 +227,49 @@ interface AuthorizedCharge {
   amountCents: number;
   /** True when the overage was paid in-band with cash (H1); capture must NOT debit plan credits. */
   settled?: boolean;
+  /**
+   * F7 (bug check): the credits drawn at authorize, under the per-account
+   * lock, and the amount they were drawn for. Capture keeps them (or swaps
+   * them for the final amount); a call that never captures has them put back
+   * by releaseUncapturedMcpCharges, which dispatch runs after every tools/call.
+   */
+  reservation?: UsageCreditReservation;
+  reservedCents?: number;
+}
+
+/** Reservations already captured or released (the object is shared by `{ ...charge }` copies). */
+const settledReservations = new WeakSet<UsageCreditReservation>();
+/** Reservations taken while serving a request, for releaseUncapturedMcpCharges. */
+const requestReservations = new WeakMap<IncomingMessage, UsageCreditReservation[]>();
+
+function trackReservation(req: IncomingMessage, r: UsageCreditReservation): void {
+  const list = requestReservations.get(req);
+  if (list) list.push(r);
+  else requestReservations.set(req, [r]);
+}
+
+async function releaseReservation(r: UsageCreditReservation): Promise<void> {
+  if (settledReservations.has(r)) return;
+  settledReservations.add(r);
+  await releaseUsageCredits(r);
+}
+
+/**
+ * Put back every credit reservation this request took and never captured (a
+ * tool that threw, returned an error, or decided not to charge). Dispatch
+ * calls it in a finally after each tools/call; it never throws.
+ */
+export async function releaseUncapturedMcpCharges(req: IncomingMessage): Promise<void> {
+  const list = requestReservations.get(req);
+  if (!list) return;
+  requestReservations.delete(req);
+  for (const r of list) {
+    try {
+      await releaseReservation(r);
+    } catch (err) {
+      console.error("[mcp] usage credit release failed", { account_id: r.account_id, ledger_entry_id: r.ledger_entry_id, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
 }
 
 // ── H1: in-band settlement on the MCP tool-call surface (flag-gated, default OFF) ──
@@ -273,7 +319,7 @@ export async function previewMcpToolOverage(
 }
 
 /**
- * Pre-authorize a metered call WITHOUT debiting. Throws a 402 payment-required
+ * Pre-authorize a metered call by RESERVING its credits (F7). Throws a 402 payment-required
  * error if the call would exceed the account's included monthly credits — so the
  * caller is rejected before any work runs AND without a partial charge (the old
  * path wrote the debit first, then threw, charging for a call that did nothing).
@@ -287,16 +333,21 @@ async function authorizeAmount(
   tool: MeteredMcpTool,
   amountCents: number,
 ): Promise<AuthorizedCharge> {
-  const charge = await previewUsageCredits(account.account_id, account.tier, tool, amountCents);
+  // F7 (bug check): RESERVE, under the per-account lock, instead of previewing.
+  // A preview let N parallel calls all pass against the same remaining
+  // allowance and all capture, running past it with nothing paid.
+  const { charge, reservation } = await reserveUsageCredits(account.account_id, account.tier, tool, amountCents);
   if (charge.effective_overage_cents > 0) {
     // H1: if the overage was already collected as cash by the in-band MCP gate, do not
-    // reject — return a settled charge. Capture still records the call through
-    // consumeUsageCredits (drawing down the included-credit portion and writing the
-    // usage ledger row); "settled" only means the overage slice must not be treated
-    // as unpaid. The cash itself is recorded in payment_receipts by the gate.
+    // reject — return a settled charge. The reservation drew the included-credit
+    // portion and wrote the usage ledger row; "settled" only means the overage slice
+    // must not be treated as unpaid. The cash itself is recorded in payment_receipts
+    // by the gate.
     if (isInbandSettled(req)) {
-      return { tool, amountCents, settled: true };
+      trackReservation(req, reservation);
+      return { tool, amountCents, settled: true, reservation, reservedCents: amountCents };
     }
+    await releaseReservation(reservation);
     throw new Error(await buildMcpPaymentRequiredError(
       tool,
       account.account_id,
@@ -313,7 +364,8 @@ async function authorizeAmount(
       },
     ));
   }
-  return { tool, amountCents };
+  trackReservation(req, reservation);
+  return { tool, amountCents, reservation, reservedCents: amountCents };
 }
 
 export async function authorizeMcpToolCredits(
@@ -331,7 +383,7 @@ export async function authorizeMcpToolCredits(
  * Same as authorizeMcpToolCredits, but for a tool whose real price ISN'T a
  * fixed PRICING_TIERS lookup — the caller computes amountCents itself (e.g.
  * iliad_web_research_crawl, priced per actual page crawled, not a flat
- * per-call fee). Still preview-only (never debits): call captureMcpToolCredits
+ * per-call fee). Reserves the ESTIMATE (F7); call captureMcpToolCredits
  * with the FINAL known amount once the metered work succeeds, which may
  * differ from what was authorized here if the true cost wasn't knowable
  * until after the work ran (e.g. Firecrawl returned fewer pages than the
@@ -361,6 +413,22 @@ export async function captureMcpToolCredits(
   // persistent undercharge) and the call was invisible to usage analytics. The
   // cash side lives exclusively in payment_receipts, written by the gate, so
   // recording usage here cannot double-charge anyone.
+  //
+  // F7: the credits were reserved at authorize. Capturing keeps them; when the
+  // final amount differs from the authorized estimate (authorizeMcpToolCreditsForAmount),
+  // the estimate is put back and the final amount drawn. Capturing the same
+  // reservation twice draws once.
+  const r = charge.reservation;
+  if (!r) {
+    await consumeUsageCredits(account.account_id, account.tier, charge.tool, charge.amountCents);
+    return;
+  }
+  if (settledReservations.has(r)) return;
+  if (charge.amountCents === charge.reservedCents) {
+    settledReservations.add(r);
+    return;
+  }
+  await releaseReservation(r);
   await consumeUsageCredits(account.account_id, account.tier, charge.tool, charge.amountCents);
 }
 

@@ -26,9 +26,18 @@ vi.mock("./billing.js", async (importOriginal) => {
 
 vi.mock("@axis/snapshots", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@axis/snapshots")>();
+  const previewUsageCreditsMock = vi.fn(async (..._a: unknown[]) => ({ effective_overage_cents: 0 }));
   return {
     ...actual,
-    previewUsageCredits: vi.fn(async () => ({ effective_overage_cents: 0 })),
+    previewUsageCredits: previewUsageCreditsMock,
+    // F7: authorize RESERVES (consume under the lock) instead of previewing; the
+    // reservation's charge follows the preview mock, so overage scenarios set on
+    // previewUsageCredits still drive authorize, and "charged once" is one reserve.
+    reserveUsageCredits: vi.fn(async (account_id: string, ...rest: unknown[]) => ({
+      charge: await previewUsageCreditsMock(account_id, ...rest),
+      reservation: { account_id, month_key: "2026-01", ledger_entry_id: "le_test", included_credits_applied: 0 },
+    })),
+    releaseUsageCredits: vi.fn(async () => true),
     consumeUsageCredits: vi.fn(async () => ({ effective_overage_cents: 0 })),
     recordMcpUsage: vi.fn(async () => undefined),
     getPersistenceBalance: vi.fn(async () => 0),
@@ -475,6 +484,7 @@ describe("lite caps through real MCP dispatch", () => {
     // No charge, no authorization, no model work.
     expect(vi.mocked(snapshots.previewUsageCredits)).not.toHaveBeenCalled();
     expect(vi.mocked(snapshots.consumeUsageCredits)).not.toHaveBeenCalled();
+    expect(vi.mocked(snapshots.reserveUsageCredits)).not.toHaveBeenCalled();
     expect(vi.mocked(computeEmbeddings)).not.toHaveBeenCalled();
   });
 
@@ -489,6 +499,6 @@ describe("lite caps through real MCP dispatch", () => {
     const result = resultOf(res);
     expect(result.isError).toBe(false);
     expect(vi.mocked(computeEmbeddings)).toHaveBeenCalledWith(["a", "b"], expect.anything());
-    expect(vi.mocked(snapshots.consumeUsageCredits)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(snapshots.reserveUsageCredits)).toHaveBeenCalledTimes(1);
   });
 });

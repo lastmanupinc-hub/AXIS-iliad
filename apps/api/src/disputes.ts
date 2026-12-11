@@ -393,7 +393,7 @@ export async function runAssembleRepresentment(
   if (auth.anonymous || !auth.account) {
     throw new Error("Authentication required: assemble_representment needs Authorization: Bearer <api_key>.");
   }
-  // Authorize (no debit) → do the work → capture on success, so a failed
+  // Authorize (reserves; dispatch releases it if never captured) → do the work → capture on success, so a failed
   // assembly or submission never charges the caller.
   const charge = await authorizeMcpToolCredits(req, auth.account, "assemble_representment");
   const result = await handleAssembleRepresentment(

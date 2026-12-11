@@ -13,9 +13,18 @@ vi.mock("./billing.js", async (importOriginal) => {
 
 vi.mock("@axis/snapshots", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@axis/snapshots")>();
+  const previewUsageCreditsMock = vi.fn(async (..._a: unknown[]) => ({ effective_overage_cents: 0 }));
   return {
     ...actual,
-    previewUsageCredits: vi.fn(async () => ({ effective_overage_cents: 0 })),
+    previewUsageCredits: previewUsageCreditsMock,
+    // F7: authorize RESERVES (consume under the lock) instead of previewing; the
+    // reservation's charge follows the preview mock, so overage scenarios set on
+    // previewUsageCredits still drive authorize, and "charged once" is one reserve.
+    reserveUsageCredits: vi.fn(async (account_id: string, ...rest: unknown[]) => ({
+      charge: await previewUsageCreditsMock(account_id, ...rest),
+      reservation: { account_id, month_key: "2026-01", ledger_entry_id: "le_test", included_credits_applied: 0 },
+    })),
+    releaseUsageCredits: vi.fn(async () => true),
     consumeUsageCredits: vi.fn(async () => ({ effective_overage_cents: 0 })),
   };
 });
@@ -301,6 +310,7 @@ describe("runDocumentParsingDispatch — lite caps", () => {
   beforeEach(() => {
     vi.mocked(snapshots.previewUsageCredits).mockClear();
     vi.mocked(snapshots.consumeUsageCredits).mockClear();
+    vi.mocked(snapshots.reserveUsageCredits).mockClear();
   });
 
   it("rejects a >5 MiB base64 input in lite mode BEFORE the charge", async () => {
@@ -321,7 +331,7 @@ describe("runDocumentParsingDispatch — lite caps", () => {
     expect(out.truncated).toBe(true);
     expect(out.markdown).toContain(`[...truncated at ${256 * 1024} chars...]`);
     expect(out.markdown.startsWith("d".repeat(256 * 1024))).toBe(true);
-    expect(snapshots.consumeUsageCredits).toHaveBeenCalledTimes(1);
+    expect(snapshots.reserveUsageCredits).toHaveBeenCalledTimes(1);
   });
 
   it("standard mode keeps the standard caps (same input passes through untruncated)", async () => {
@@ -331,7 +341,7 @@ describe("runDocumentParsingDispatch — lite caps", () => {
     );
     expect(out.truncated).toBe(false);
     expect(out.markdown.length).toBe(300_000);
-    expect(snapshots.consumeUsageCredits).toHaveBeenCalledTimes(1);
+    expect(snapshots.reserveUsageCredits).toHaveBeenCalledTimes(1);
   });
 
   // H-Phase-A cycle 9: the tests above prove enforcement is correct, but

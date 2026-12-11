@@ -1476,12 +1476,12 @@ export async function runWebResearchCrawl(args: Record<string, unknown>, req: In
   const perPageCents = priceForMode(pricing, mode);
   const poolStatus = await getFreeScrapePoolStatus(auth.account.account_id);
   const estimatedUnfunded = Math.max(0, limit - poolStatus.remaining);
-  // Authorize (reject-only, never debits) against an ESTIMATE off the
-  // requested limit — matches every other tool's authorize-before-work
-  // pattern, rejecting a call that would clearly exceed included credits
-  // BEFORE the expensive crawl runs. The real debit at capture below uses
-  // the ACTUAL page count, not this estimate, so a partial crawl (Firecrawl
-  // can return fewer pages than requested) is never overcharged.
+  // Authorize against an ESTIMATE off the requested limit — matches every
+  // other tool's authorize-before-work pattern, rejecting a call that would
+  // clearly exceed included credits BEFORE the expensive crawl runs. The
+  // estimate is reserved (F7); capture below swaps it for the ACTUAL page
+  // count, so a partial crawl (Firecrawl can return fewer pages than
+  // requested) is never overcharged, and a failed crawl gives it back.
   const charge = await authorizeMcpToolCreditsForAmount(req, auth.account, "iliad_web_research_crawl", perPageCents * estimatedUnfunded);
   const result =
     backend === "firecrawl"
