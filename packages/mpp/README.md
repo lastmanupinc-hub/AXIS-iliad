@@ -172,7 +172,7 @@ Returns the full 402 JSON body to send back to the agent. Includes:
 - Accepted payment schemes (Stripe MPP, mppx/Tempo -- USDC settles on the Tempo chain, not Base)
 - Retry instructions (headers + paths)
 - Free-alternative tools the agent can call without payment
-- Optional `referral_token` for share-to-earn micro-discounts
+- Optional `referral_token` for referral rewards (a usage reduction of at most 0.02% of a call's credits; cash prices unchanged)
 - Commerce-readiness value summary (when used with Axis' Iliad)
 
 ### `getPricingTier(tool: string): PricingTier`
