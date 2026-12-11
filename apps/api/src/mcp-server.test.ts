@@ -173,6 +173,17 @@ afterAll(async () => {
 // ─── Protocol-layer tests ──────────────────────────────────────────
 
 describe("POST /mcp — JSON-RPC parse errors", () => {
+  // Bug check F11: `null` (and other non-object JSON) parsed, then threw a TypeError (500).
+  it("answers 400 / -32600 Invalid Request for a body of null, a number or a string", async () => {
+    for (const body of [null, 42, "text"]) {
+      const r = await post("/mcp", body);
+      expect(r.status).toBe(400);
+      const d = r.data as { error?: { code: number }; id?: unknown };
+      expect(d.error?.code).toBe(-32600);
+      expect(d.id ?? null).toBeNull();
+    }
+  });
+
   it("returns 400 parse error on invalid JSON body", async () => {
     const r = await new Promise<Res>((resolve, reject) => {
       const payload = "not-json!!!";

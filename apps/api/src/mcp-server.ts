@@ -793,12 +793,15 @@ export async function handleMcpPost(
     /* v8 ignore stop */
   }
 
-  if (msg.jsonrpc !== "2.0" || typeof msg.method !== "string") {
+  // Bug check F11: a body of `null` (or any non-object) parsed fine and then
+  // threw a TypeError here (500); it is an invalid request (-32600).
+  const isObject = msg !== null && typeof msg === "object" && !Array.isArray(msg);
+  if (!isObject || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") {
     res.writeHead(400, { "Content-Type": "application/json" });
     res.end(
       JSON.stringify(
         rpcErr(
-          (msg as Partial<JsonRpcRequest>).id ?? null,
+          isObject ? ((msg as Partial<JsonRpcRequest>).id ?? null) : null,
           RPC_INVALID_REQUEST,
           "Invalid JSON-RPC 2.0 request",
         ),
