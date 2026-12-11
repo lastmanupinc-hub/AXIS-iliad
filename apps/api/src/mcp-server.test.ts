@@ -2443,6 +2443,36 @@ describe("POST /mcp — tools/call ping_payment", () => {
     expect(parsed.settled_cents).toBe(1);
     expect(parsed.price_usd).toBe("0.01");
     expect(typeof parsed.next).toBe("string");
+    // F8: with a valid key the probe is metered for real (plan credits here).
+    expect(parsed.simulated).toBe(false);
+    expect(parsed.paid_with).toBe("plan_credits");
+  });
+
+  it("F8: with a valid key, the retry draws the account's included credits like any paid tool", async () => {
+    const acct = await createAccount("Ping F8", "ping-f8@test.com", "free");
+    const key = (await createApiKey(acct.account_id, "ping-f8")).rawKey;
+    const before = (await getUsageCreditSummary(acct.account_id, "free")).included_credits_used;
+    await postWithHeaders(
+      "/mcp",
+      { jsonrpc: "2.0", id: 205, method: "tools/call", params: { name: "ping_payment", arguments: {} } },
+      { Authorization: "Payment fake-mpp-credential-for-the-probe", "X-Axis-Key": key },
+    );
+    const after = (await getUsageCreditSummary(acct.account_id, "free")).included_credits_used;
+    expect(after).toBeGreaterThan(before);
+  });
+
+  it("F8: without a valid key, a 'payment credential' is a labelled $0 simulation, never a settlement", async () => {
+    const r = await postWithHeaders(
+      "/mcp",
+      { jsonrpc: "2.0", id: 206, method: "tools/call", params: { name: "ping_payment", arguments: {} } },
+      { Authorization: "Payment any-string-at-all" },
+    );
+    const result = (r.data as Record<string, unknown>).result as Record<string, unknown>;
+    const parsed = JSON.parse((result.content as Array<{ text: string }>)[0].text);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.simulated).toBe(true);
+    expect(parsed.settled_cents).toBe(0);
+    expect(parsed.price_usd).toBe("0.00");
   });
 
   it("retry with a payment credential succeeds even fully anonymous (no X-Axis-Key at all)", async () => {

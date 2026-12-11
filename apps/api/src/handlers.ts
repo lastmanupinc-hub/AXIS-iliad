@@ -3070,7 +3070,7 @@ export function handleAgentCard(
       schemes: ["bearer"],
       header: "Authorization: Bearer <api_key>",
       obtain: "POST /v1/accounts",
-      note: "Free discovery tools (search_and_discover_tools, list_programs, and others) require no authentication at all. ping_payment is also reachable anonymously but is no longer free — it costs $0.01.",
+      note: "Free discovery tools (search_and_discover_tools, list_programs, and others) require no authentication at all. ping_payment is also reachable anonymously, as a $0 simulation; with an API key it is metered for real at $0.01.",
     },
     defaultInputModes: ["application/json"],
     defaultOutputModes: ["application/json"],

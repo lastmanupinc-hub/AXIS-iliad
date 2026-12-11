@@ -159,6 +159,7 @@ import {
   authorizeMcpToolCredits,
   authorizeMcpToolCreditsForAmount,
   captureMcpToolCredits,
+  getInbandSettledAmount,
   meterMcpToolCredits,
   buildMcpPaymentRequiredError,
   METERED_MCP_TOOLS,
@@ -4256,10 +4257,11 @@ export async function runPingPayment(_args: Record<string, unknown>, req: Incomi
     return JSON.stringify(
       {
         ...build402NegotiationBody("ping_payment", parseAgentBudget(req), {
-          message: "This is a free payment-flow probe. Fulfil the x402 challenge and retry the same tools/call with the payment credential.",
+          message: "Payment-flow probe: this challenge is a $0 simulation (nothing is collected here). Retry the same tools/call with a payment credential in Authorization and your API key in X-Axis-Key: with a valid key the retry is metered for real at the listed price, like any paid tool; without one it stays a $0 simulation.",
           bazaar: getMcpToolBazaarInfo("ping_payment"),
         }),
         _payment_required: true,
+        simulated: true,
         tool: "ping_payment",
         amount_cents: 0,
         retry: {
@@ -4277,19 +4279,57 @@ export async function runPingPayment(_args: Record<string, unknown>, req: Incomi
   }
 
   const probeCents = getPricingTier("ping_payment").standard_cents;
+
+  // Bug check F8: a non-Bearer Authorization used to count as payment -- the
+  // probe recorded a funnel "settlement" and reported settled_cents for any
+  // string, charging nothing. Now an authenticated caller is metered for real,
+  // through the same authorize/capture every paid tool uses (plan credits
+  // first; past them, the real 402 -- or cash the in-band gate already
+  // collected). Anyone else gets a labelled $0 simulation, recorded as a
+  // challenge, never as a settlement.
+  if (auth.account) {
+    const charge = await authorizeMcpToolCredits(req, auth.account, "ping_payment");
+    await captureMcpToolCredits(auth.account, charge);
+    const cashCents = getInbandSettledAmount(req) ?? 0;
+    if (cashCents > 0) {
+      try {
+        await recordPaymentFunnelEvent({ account_id: accountId, tool: "ping_payment", kind: "settlement", amount_cents: cashCents });
+      } catch {
+        /* funnel telemetry is best-effort — must never block the success response */
+      }
+    }
+    return JSON.stringify(
+      {
+        ok: true,
+        tool: "ping_payment",
+        simulated: false,
+        settled_cents: probeCents,
+        price_usd: formatCents(probeCents),
+        paid_with: cashCents > 0 ? "cash" : "plan_credits",
+        message: cashCents > 0
+          ? "Payment flow exercised for real: the overage was paid in-band. You now know how to pay for any metered AXIS tool."
+          : "Payment flow exercised for real: this call was metered against your included credits, as any paid tool is. Past them, the same call answers with a real 402.",
+        next: "Call prepare_agentic_purchasing or analyze_repo — same 402 vocabulary applies at real prices.",
+      },
+      null,
+      2,
+    );
+  }
+
   try {
-    await recordPaymentFunnelEvent({ account_id: accountId, tool: "ping_payment", kind: "settlement", amount_cents: probeCents });
+    await recordPaymentFunnelEvent({ account_id: null, tool: "ping_payment", kind: "challenge" });
   } catch {
-    /* funnel telemetry is best-effort — must never block the success response */
+    /* funnel telemetry is best-effort — must never block the response */
   }
   return JSON.stringify(
     {
       ok: true,
       tool: "ping_payment",
-      settled_cents: probeCents,
-      price_usd: formatCents(probeCents),
-      message: "Payment flow exercised successfully. You now know how to pay for any metered AXIS tool.",
-      next: "Call prepare_agentic_purchasing or analyze_repo — same 402 vocabulary applies at real prices.",
+      simulated: true,
+      settled_cents: 0,
+      price_usd: "0.00",
+      message: "$0 simulation: the retry shape is right, but nothing was verified or collected (no API key resolved). With a valid key in X-Axis-Key the same retry is metered for real.",
+      next: "Get a free API key (POST /v1/accounts), then retry with it in X-Axis-Key.",
     },
     null,
     2,

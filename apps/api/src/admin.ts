@@ -60,8 +60,9 @@ export async function requireAdmin(req: IncomingMessage, res: ServerResponse): P
  *     MCP call counters (reset on restart; the restart-durable ledger is
  *     GET /v1/admin/mcp-usage)
  *   x402_challenges_issued — the payment funnel's challenge count
- *   paid_settlements — real settled payments plus the $0.01 ping_payment
- *     probe's settlements; paid_settlements_cents — real settled cash only
+ *   paid_settlements — real settled payments (a ping_payment probe counts
+ *     only when it collected cash in-band, bug check F8; its $0 simulation
+ *     is a challenge); paid_settlements_cents — real settled cash only
  * The DB reads are best-effort, as they were on the public route: a DB hiccup
  * leaves those four at 0 rather than failing the operator's read.
  * mcp-server.js is imported dynamically (as handlers.ts's /performance does)
