@@ -1288,7 +1288,7 @@ export async function handleGitHubAnalyze(
     sendError(res, 500, ErrorCode.INTERNAL_ERROR, "Failed to load GitHub module");
     return;
   }
-  const { fetchGitHubRepo, parseGitHubUrl } = githubMod;
+  const { fetchGitHubRepo, parseGitHubUrl, serverGitHubTokenForPublicRepo } = githubMod;
 
   let parsed;
   try {
@@ -1310,7 +1310,8 @@ export async function handleGitHubAnalyze(
       }
     }
     if (!token) {
-      token = process.env.GITHUB_TOKEN ?? undefined;
+      // The server's token only for a public repo (bug check F6).
+      token = await serverGitHubTokenForPublicRepo(githubUrl);
     }
     fetchResult = await fetchGitHubRepo(githubUrl, token || undefined);
   /* v8 ignore start  -  GitHub fetch error handling: tested but V8 won't credit all branches */
@@ -1920,7 +1921,7 @@ export async function handleAnalyze(
       sendError(res, 500, ErrorCode.INTERNAL_ERROR, "Failed to load GitHub module");
       return;
     }
-    const { fetchGitHubRepo, parseGitHubUrl } = githubAnalyzeMod;
+    const { fetchGitHubRepo, parseGitHubUrl, serverGitHubTokenForPublicRepo } = githubAnalyzeMod;
     let parsed;
     try {
       parsed = parseGitHubUrl(githubUrl);
@@ -1934,7 +1935,8 @@ export async function handleAnalyze(
       if (!token && auth.account) {
         token = (await getGitHubTokenDecrypted(auth.account.account_id)) ?? undefined;
       }
-      if (!token) token = process.env.GITHUB_TOKEN ?? undefined;
+      // The server's token only for a public repo (bug check F6).
+      if (!token) token = await serverGitHubTokenForPublicRepo(githubUrl);
       fetchResult = await fetchGitHubRepo(githubUrl, token || undefined);
     /* v8 ignore start  -  github fetch errors: tested in handlers-deep.test.ts */
     } catch (err) {

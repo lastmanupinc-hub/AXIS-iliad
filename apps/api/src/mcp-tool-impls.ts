@@ -2093,7 +2093,7 @@ export async function runAnalyzeRepo(
   if (typeof github_url !== "string" || !github_url)
     throw new Error("github_url is required");
 
-  const { fetchGitHubRepo, parseGitHubUrl } = await import("./github.js");
+  const { fetchGitHubRepo, parseGitHubUrl, serverGitHubTokenForPublicRepo } = await import("./github.js");
   let parsed: ReturnType<typeof parseGitHubUrl>;
   try {
     parsed = parseGitHubUrl(github_url);
@@ -2116,9 +2116,10 @@ export async function runAnalyzeRepo(
   if (!quota.allowed) throw new Error(`Quota exceeded: ${quota.reason ?? "Quota exceeded"}`);
   /* v8 ignore stop */
 
+  // The account's own token, else the server's only for a public repo (bug check F6).
   const token =
     (await getGitHubTokenDecrypted(auth.account.account_id)) ??
-    (process.env.GITHUB_TOKEN ?? undefined);
+    (await serverGitHubTokenForPublicRepo(github_url));
 
   let fetchResult: Awaited<ReturnType<typeof fetchGitHubRepo>>;
   try {

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { gzipSync } from "node:zlib";
-import { parseGitHubUrl } from "./github.js";
+import { parseGitHubUrl, serverGitHubTokenForPublicRepo } from "./github.js";
 
 // ─── URL parser tests ───────────────────────────────────────────
 
@@ -147,6 +147,47 @@ describe("GitHub analyze endpoint validation", () => {
       expect(result.owner).toBe(owner);
       expect(result.repo).toBe(repo);
       if (ref) expect(result.ref).toBe(ref);
+    }
+  });
+});
+
+// ─── Bug check F6: the server's GITHUB_TOKEN only for a public repo ──────────
+describe("serverGitHubTokenForPublicRepo (F6)", () => {
+  const ENV = { GITHUB_TOKEN: "server-token-for-test" } as unknown as NodeJS.ProcessEnv;
+  const meta = (status: number, body: unknown) =>
+    (async () => ({ ok: status >= 200 && status < 300, status, json: async () => body })) as unknown as typeof fetch;
+
+  it("returns the server token for a public repo", async () => {
+    expect(await serverGitHubTokenForPublicRepo("https://github.com/o/r", meta(200, { private: false, visibility: "public" }), ENV)).toBe("server-token-for-test");
+  });
+  it("withholds it for a private repo the token can see", async () => {
+    expect(await serverGitHubTokenForPublicRepo("https://github.com/o/r", meta(200, { private: true, visibility: "private" }), ENV)).toBeUndefined();
+  });
+  it("withholds it for an internal (enterprise) repo", async () => {
+    expect(await serverGitHubTokenForPublicRepo("https://github.com/o/r", meta(200, { private: false, visibility: "internal" }), ENV)).toBeUndefined();
+  });
+  it("withholds it when GitHub does not answer 200, or the body says nothing", async () => {
+    expect(await serverGitHubTokenForPublicRepo("https://github.com/o/r", meta(404, {}), ENV)).toBeUndefined();
+    expect(await serverGitHubTokenForPublicRepo("https://github.com/o/r", meta(200, {}), ENV)).toBeUndefined();
+    const boom = (async () => { throw new Error("network"); }) as unknown as typeof fetch;
+    expect(await serverGitHubTokenForPublicRepo("https://github.com/o/r", boom, ENV)).toBeUndefined();
+  });
+  it("asks nothing when no server token is configured", async () => {
+    let called = false;
+    const spy = (async () => { called = true; return { ok: true, json: async () => ({ private: false }) }; }) as unknown as typeof fetch;
+    expect(await serverGitHubTokenForPublicRepo("https://github.com/o/r", spy, {} as NodeJS.ProcessEnv)).toBeUndefined();
+    expect(called).toBe(false);
+  });
+});
+
+// The request-driven fetch paths no longer reach for the raw env token.
+describe("no request path hands process.env.GITHUB_TOKEN straight to a fetch (F6)", () => {
+  it("handlers.ts and mcp-tool-impls.ts use the public-repo gate", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { fileURLToPath } = await import("node:url");
+    for (const f of ["./handlers.ts", "./mcp-tool-impls.ts"]) {
+      const src = readFileSync(fileURLToPath(new URL(f, import.meta.url)), "utf-8");
+      expect(src).not.toMatch(/process\.env\.GITHUB_TOKEN/);
     }
   });
 });
