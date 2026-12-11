@@ -1028,6 +1028,21 @@ UPDATE accounts SET email_verified_at = created_at WHERE email_verified_at IS NU
 );
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_at);`,
   },
+  {
+    // OAuth hand-off codes (bug check U5, 2026-12-10): the one-time code an OAuth callback hands the web app lived in
+    // process memory, so a callback on one Fly machine and the exchange on another failed. A row per code: looked up
+    // by a hash of the code, the API key sealed under a second hash of it (nothing here is usable without the code),
+    // 60-second expiry, deleted when consumed.
+    version: 51,
+    name: "oauth_handoff_codes",
+    sql: `CREATE TABLE IF NOT EXISTS oauth_handoff_codes (
+  code_id TEXT PRIMARY KEY,
+  sealed TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_handoff_codes_expires ON oauth_handoff_codes(expires_at);`,
+  },
 ];
 
 /**

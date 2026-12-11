@@ -156,7 +156,7 @@ export async function handleGitHubOAuthCallback(
 
     // Hand the key to the web app via a one-time code, NOT the URL — so the raw
     // key never appears in the address bar, browser history, Referer, or logs.
-    const handoffCode = createAuthCode(rawKey);
+    const handoffCode = await createAuthCode(rawKey);
     const redirectUrl = new URL("/account", webAppUrl);
     redirectUrl.searchParams.set("code", handoffCode);
     redirectUrl.searchParams.set("login", "github");
@@ -241,7 +241,7 @@ export async function handleGoogleOAuthCallback(
 
     // Hand the key to the web app via a one-time code, NOT the URL — so the raw
     // key never appears in the address bar, browser history, Referer, or logs.
-    const handoffCode = createAuthCode(rawKey);
+    const handoffCode = await createAuthCode(rawKey);
     const redirectUrl = new URL("/account", webAppUrl);
     redirectUrl.searchParams.set("code", handoffCode);
     redirectUrl.searchParams.set("login", "google");
@@ -276,7 +276,7 @@ export async function handleOAuthExchange(
     sendError(res, 400, ErrorCode.MISSING_FIELD, "code is required");
     return;
   }
-  const rawKey = consumeAuthCode(code);
+  const rawKey = await consumeAuthCode(code);
   if (!rawKey) {
     sendError(res, 400, ErrorCode.INVALID_FORMAT, "Invalid or expired code");
     return;

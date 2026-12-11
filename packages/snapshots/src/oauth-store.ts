@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHash, createCipheriv, createDecipheriv } from "node:crypto";
 import { sql } from "./pg.js";
 import { createAccount, getAccountByEmail, createApiKey, markAccountEmailVerified, revokeAccountAccessSurfaces } from "./billing-store.js";
 import type { Account } from "./billing-types.js";
@@ -27,28 +27,59 @@ export async function consumeOAuthState(state: string): Promise<boolean> {
 }
 
 // ─── One-time auth code (OAuth → web app handoff) ──────────────
-// In-memory, single-use, short-TTL. The callback redirects with this opaque code
-// instead of the raw API key, so the key never lands in the URL / browser history
-// / Referer header / access logs. (Single API instance; a restart inside the ~60s
-// window just makes the user re-login.)
+// Single-use, short-TTL. The callback redirects with this opaque code instead
+// of the raw API key, so the key never lands in the URL / browser history /
+// Referer header / access logs.
+//
+// U5 (bug check): the codes lived in process memory, so a callback served by
+// one Fly machine and an exchange served by another failed. They are now rows
+// in Postgres. The row never holds anything usable on its own: it is found by
+// a hash of the code and the key is sealed (AES-256-GCM) under a second hash
+// of the code, which only the browser holding the code has. Consuming DELETEs
+// the row (RETURNING), so a code is single-use across every machine.
 const AUTH_CODE_TTL_MS = 60 * 1000;
-const authCodes = new Map<string, { rawKey: string; expiresAt: number }>();
 
-export function createAuthCode(rawKey: string): string {
+function handoffId(code: string): string {
+  return createHash("sha256").update(`axis-handoff-id\n${code}`).digest("hex");
+}
+
+function handoffKey(code: string): Buffer {
+  return createHash("sha256").update(`axis-handoff-key\n${code}`).digest();
+}
+
+export async function createAuthCode(rawKey: string): Promise<string> {
   const now = Date.now();
-  for (const [c, e] of authCodes) if (now > e.expiresAt) authCodes.delete(c); // lazy sweep
+  await sql.run("DELETE FROM oauth_handoff_codes WHERE expires_at < ?", [new Date(now).toISOString()]); // lazy sweep
   const code = randomBytes(32).toString("hex");
-  authCodes.set(code, { rawKey, expiresAt: now + AUTH_CODE_TTL_MS });
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", handoffKey(code), iv);
+  const ct = Buffer.concat([cipher.update(rawKey, "utf8"), cipher.final()]);
+  const sealed = Buffer.concat([iv, cipher.getAuthTag(), ct]).toString("base64");
+  await sql.run(
+    "INSERT INTO oauth_handoff_codes (code_id, sealed, created_at, expires_at) VALUES (?, ?, ?, ?)",
+    [handoffId(code), sealed, new Date(now).toISOString(), new Date(now + AUTH_CODE_TTL_MS).toISOString()],
+  );
   return code;
 }
 
-/** Consume a one-time code, returning the raw API key once (or null if unknown/expired). */
-export function consumeAuthCode(code: string): string | null {
-  const entry = authCodes.get(code);
-  if (!entry) return null;
-  authCodes.delete(code); // single-use
-  if (Date.now() > entry.expiresAt) return null;
-  return entry.rawKey;
+/** Consume a one-time code, returning the raw API key once (or null if unknown/expired/used). */
+export async function consumeAuthCode(code: string): Promise<string | null> {
+  if (typeof code !== "string" || !code) return null;
+  const { rows } = await sql.run(
+    "DELETE FROM oauth_handoff_codes WHERE code_id = ? RETURNING sealed, expires_at",
+    [handoffId(code)],
+  );
+  const row = rows[0] as { sealed: string; expires_at: string } | undefined;
+  if (!row) return null;
+  if (Date.parse(row.expires_at) < Date.now()) return null;
+  try {
+    const buf = Buffer.from(row.sealed, "base64");
+    const decipher = createDecipheriv("aes-256-gcm", handoffKey(code), buf.subarray(0, 12));
+    decipher.setAuthTag(buf.subarray(12, 28));
+    return Buffer.concat([decipher.update(buf.subarray(28)), decipher.final()]).toString("utf8");
+  } catch {
+    return null;
+  }
 }
 
 // ─── GitHub OAuth helpers ───────────────────────────────────────

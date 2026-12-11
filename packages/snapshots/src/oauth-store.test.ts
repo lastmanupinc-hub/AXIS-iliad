@@ -204,17 +204,37 @@ describe("OAuth migration", () => {
 
 describe("one-time auth code", () => {
   it("hands back the raw key exactly once (single-use)", async () => {
-    const code = createAuthCode("axis_rawkey_abc");
-    expect(consumeAuthCode(code)).toBe("axis_rawkey_abc");
-    expect(consumeAuthCode(code)).toBeNull(); // already consumed
+    const code = await createAuthCode("axis_rawkey_abc");
+    expect(await consumeAuthCode(code)).toBe("axis_rawkey_abc");
+    expect(await consumeAuthCode(code)).toBeNull(); // already consumed
   });
 
   it("returns null for an unknown code", async () => {
-    expect(consumeAuthCode("does-not-exist")).toBeNull();
+    expect(await consumeAuthCode("does-not-exist")).toBeNull();
   });
 
   it("issues distinct codes per call", async () => {
-    expect(createAuthCode("k1")).not.toBe(createAuthCode("k2"));
+    expect(await createAuthCode("k1")).not.toBe(await createAuthCode("k2"));
+  });
+
+  // U5: codes lived in one process's memory, so a callback on one machine and
+  // the exchange on another failed. They are rows in Postgres now, holding
+  // nothing usable without the code itself.
+  it("U5: the code is a database row (any machine can redeem it) that holds neither the code nor the key", async () => {
+    const code = await createAuthCode("axis_rawkey_u5_shared");
+    const rows = await sql.many<Record<string, string>>("SELECT * FROM oauth_handoff_codes");
+    expect(rows).toHaveLength(1);
+    const stored = JSON.stringify(rows[0]);
+    expect(stored).not.toContain(code);
+    expect(stored).not.toContain("axis_rawkey_u5_shared");
+    expect(await consumeAuthCode(code)).toBe("axis_rawkey_u5_shared");
+    expect(await sql.many("SELECT * FROM oauth_handoff_codes")).toHaveLength(0);
+  });
+
+  it("U5: an expired code is refused", async () => {
+    const code = await createAuthCode("axis_rawkey_u5_expired");
+    await sql.run("UPDATE oauth_handoff_codes SET expires_at = ?", [new Date(Date.now() - 1000).toISOString()]);
+    expect(await consumeAuthCode(code)).toBeNull();
   });
 });
 
