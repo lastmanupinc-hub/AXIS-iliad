@@ -49,6 +49,7 @@ export {
   createApiKey,
   resolveApiKey,
   revokeApiKey,
+  revokeAccountAccessSurfaces,
   listApiKeys,
   enableProgram,
   disableProgram,

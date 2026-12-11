@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { resetTestDb } from "./pg-test.js";
 import { sql } from "./pg.js";
-import { createAccount, getAccountByEmail, resolveApiKey } from "./billing-store.js";
+import { createAccount, getAccountByEmail, resolveApiKey, createApiKey } from "./billing-store.js";
 import {
   createOAuthState,
   consumeOAuthState,
@@ -13,6 +13,7 @@ import {
   getAccountByGitHubId,
   linkGitHubId,
   upsertAccountByGitHub,
+  upsertAccountByGoogle,
 } from "./oauth-store.js";
 
 beforeEach(async () => { await resetTestDb(); });
@@ -119,6 +120,41 @@ describe("upsertAccountByGitHub", () => {
     // github_id should now be linked
     const found = await getAccountByGitHubId("200");
     expect(found!.account_id).toBe(existing.account_id);
+  });
+
+  // Bug check F4: an UNVERIFIED account holding the address was made by
+  // whoever typed it, not necessarily its owner. The social sign-in proves the
+  // address, so it takes the account, and every way in the earlier holder set
+  // up is cut: keys, OAuth tokens, webhooks, stored provider tokens, seats.
+  for (const provider of ["github", "google"] as const) {
+    it(`F4 (${provider}): merging into an UNVERIFIED account revokes the earlier holder's keys and access surfaces`, async () => {
+      const squat = await createAccount("Squatter", `f4-${provider}@example.com`, "free", { email_verified_at: null });
+      const { rawKey: squatKey } = await createApiKey(squat.account_id, "squatter");
+      const now = new Date().toISOString();
+      await sql.run(
+        "INSERT INTO webhooks (webhook_id, account_id, url, events, secret, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
+        [`wh-f4-${provider}`, squat.account_id, "https://attacker.example/hook", "*", null, now, now],
+      );
+
+      const { account, rawKey } = provider === "github"
+        ? await upsertAccountByGitHub(4400 + (provider === "github" ? 1 : 2), "Real Owner", `f4-${provider}@example.com`)
+        : await upsertAccountByGoogle(`f4-sub-${provider}`, "Real Owner", `f4-${provider}@example.com`);
+
+      expect(account.account_id).toBe(squat.account_id);
+      expect(account.email_verified_at).not.toBeNull();
+      expect(await resolveApiKey(squatKey)).toBeUndefined();
+      expect((await resolveApiKey(rawKey))?.account.account_id).toBe(squat.account_id);
+      const hooks = await sql.one<{ n: string }>("SELECT COUNT(*) AS n FROM webhooks WHERE account_id = ?", [squat.account_id]);
+      expect(Number(hooks?.n)).toBe(0);
+    });
+  }
+
+  it("F4: merging into a VERIFIED account keeps its existing keys (unchanged)", async () => {
+    const owner = await createAccount("Verified", "f4-verified@example.com", "free", { email_verified_at: new Date().toISOString() });
+    const { rawKey: oldKey } = await createApiKey(owner.account_id, "cli");
+    const { account } = await upsertAccountByGitHub(4410, "Verified GH", "f4-verified@example.com");
+    expect(account.account_id).toBe(owner.account_id);
+    expect((await resolveApiKey(oldKey))?.account.account_id).toBe(owner.account_id);
   });
 
   it("uses fallback name and email when null", async () => {

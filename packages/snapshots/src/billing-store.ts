@@ -102,6 +102,32 @@ export async function getAccountByEmail(email: string): Promise<Account | undefi
 }
 
 /**
+ * Cut every way into an account that its current holder set up, keeping the
+ * account, its data and its financial records (bug check F4). Used when a
+ * GitHub/Google sign-in proves the address of an account whose address was
+ * never confirmed: whoever typed that address may not own it, so the keys,
+ * OAuth tokens, webhooks (they send the account's events out), stored
+ * provider tokens and seats they created must not carry over to the person
+ * who does. API keys are revoked (kept as rows, like revokeApiKey); the rest
+ * is deleted, the same access-surface list deleteAccount removes.
+ */
+export async function revokeAccountAccessSurfaces(account_id: string): Promise<void> {
+  const now = new Date().toISOString();
+  await sql.tx(async (client) => {
+    await client.query(pgPlaceholders("UPDATE api_keys SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL"), [now, account_id]);
+    await client.query(pgPlaceholders("DELETE FROM oauth_authorization_codes WHERE user_id = ?"), [account_id]);
+    await client.query(pgPlaceholders("DELETE FROM oauth_access_tokens WHERE user_id = ?"), [account_id]);
+    await client.query(pgPlaceholders("DELETE FROM oauth_refresh_tokens WHERE user_id = ?"), [account_id]);
+    await client.query(pgPlaceholders("DELETE FROM webhook_deliveries WHERE webhook_id IN (SELECT webhook_id FROM webhooks WHERE account_id = ?)"), [account_id]);
+    await client.query(pgPlaceholders("DELETE FROM webhooks WHERE account_id = ?"), [account_id]);
+    await client.query(pgPlaceholders("DELETE FROM github_tokens WHERE account_id = ?"), [account_id]);
+    await client.query(pgPlaceholders("DELETE FROM sentry_tokens WHERE account_id = ?"), [account_id]);
+    await client.query(pgPlaceholders("DELETE FROM provider_credentials WHERE account_id = ?"), [account_id]);
+    await client.query(pgPlaceholders("DELETE FROM seats WHERE account_id = ?"), [account_id]);
+  });
+}
+
+/**
  * PATCH /v1/account (WO-A5). Returns the updated account, or "email_taken"
  * if another account already owns the normalized target email (the UNIQUE
  * constraint would otherwise surface as a raw DB error). A changed address is

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { sql } from "./pg.js";
-import { createAccount, getAccountByEmail, createApiKey, markAccountEmailVerified } from "./billing-store.js";
+import { createAccount, getAccountByEmail, createApiKey, markAccountEmailVerified, revokeAccountAccessSurfaces } from "./billing-store.js";
 import type { Account } from "./billing-types.js";
 
 // ─── OAuth state management (CSRF protection) ──────────────────
@@ -167,10 +167,12 @@ export async function upsertAccountByGitHub(
   }
 
   // 2. Match by email — link github_id. GitHub attested the address, which verifies an email sign-up that never
-  //    clicked its link (T106).
+  //    clicked its link (T106). An unverified account was made by whoever typed the address, so everything its
+  //    holder set up (keys, tokens, webhooks, seats) is cut before the address's proven owner takes it (F4).
   if (email) {
     const byEmail = await getAccountByEmail(email);
     if (byEmail) {
+      if (!byEmail.email_verified_at) await revokeAccountAccessSurfaces(byEmail.account_id);
       await linkGitHubId(byEmail.account_id, gid);
       await markAccountEmailVerified(byEmail.account_id);
       const { rawKey } = await createApiKey(byEmail.account_id, "oauth-login");
@@ -318,10 +320,12 @@ export async function upsertAccountByGoogle(
   }
 
   // 2. Match by email — link google_id. Google attested the address (oauth.ts passes the email only when Google says
-  //    it is verified), which verifies an email sign-up that never clicked its link (T106).
+  //    it is verified), which verifies an email sign-up that never clicked its link (T106). An unverified account's
+  //    access surfaces are cut first, as in the GitHub branch (F4).
   if (email) {
     const byEmail = await getAccountByEmail(email);
     if (byEmail) {
+      if (!byEmail.email_verified_at) await revokeAccountAccessSurfaces(byEmail.account_id);
       await linkGoogleId(byEmail.account_id, googleSub);
       await markAccountEmailVerified(byEmail.account_id);
       const { rawKey } = await createApiKey(byEmail.account_id, "oauth-login");
