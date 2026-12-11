@@ -250,6 +250,8 @@ describe("OAuth API routes", () => {
       expect(noCookie.status).toBe(400);
       const other = await req("GET", `/v1/auth/github/callback?code=valid_code&state=${state}`, undefined, { Cookie: "axis_oauth_state=someone-elses-state" });
       expect(other.status).toBe(400);
+      const malformed = await req("GET", `/v1/auth/github/callback?code=valid_code&state=${state}`, undefined, { Cookie: "axis_oauth_state=%E0%A4%A" });
+      expect(malformed.status).toBe(400);
     } finally {
       delete process.env.GITHUB_CLIENT_ID;
       delete process.env.GITHUB_CLIENT_SECRET;
