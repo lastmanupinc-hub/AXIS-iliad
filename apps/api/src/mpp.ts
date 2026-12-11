@@ -87,18 +87,13 @@ export interface PaymentRequiredCanonicalFields {
   usage_credits?: unknown;
 }
 
-// USDC on Tempo network. Mainnet matches mppx's own `tokens.usdc` default.
-// DISCLOSED, NOT FIXED: the testnet address below matches mppx's
-// `tokens.pathUsd` default (chainId 42431), not `tokens.usdc` — Tempo's
-// testnet may simply not have a USDC deployment and pathUSD is the sensible
-// default, but that's inferred from address matching, not confirmed against
-// a live testnet. The negotiation body's `asset` field is unconditionally
-// "USDC" regardless of testnet/mainnet, so an agent testing the crypto rail
-// today is told "USDC" while this constant may actually settle pathUSD.
-// Needs verification against mppx's real testnet behavior before relabeling
-// either the constant or the negotiation body's asset field.
+// The Tempo rail's token, as mppx 0.8.19 defines it (tempo/internal/defaults.js):
+// mainnet (chain 4217) settles USDC (USDC.e) at the address below; testnet
+// (chain 42431) defaults to pathUSD, mppx's `tokens.pathUsd`. Both are TIP-20
+// tokens with 6 decimals. The 402 body names the asset the same way
+// (@axis/mpp build402NegotiationBody: "USDC" on mainnet, "pathUSD" on testnet).
 const TEMPO_USDC_MAINNET = "0x20c000000000000000000000b9537d11c60e8b50";
-const TEMPO_USDC_TESTNET = "0x20c0000000000000000000000000000000000000";
+const TEMPO_PATHUSD_TESTNET = "0x20c0000000000000000000000000000000000000";
 
 // ─── Instance cache ───────────────────────────────────────────────
 
@@ -238,7 +233,7 @@ export async function chargeMpp(
 
   const tempoRecipient = process.env.TEMPO_RECIPIENT_ADDRESS;
   const testnet = process.env.TEMPO_TESTNET === "true";
-  const tempoCurrency = testnet ? TEMPO_USDC_TESTNET : TEMPO_USDC_MAINNET;
+  const tempoCurrency = testnet ? TEMPO_PATHUSD_TESTNET : TEMPO_USDC_MAINNET;
 
   let handler: (req: globalThis.Request) => Promise<MppResult>;
 

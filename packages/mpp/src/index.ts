@@ -456,6 +456,10 @@ export function build402NegotiationBody(
   // Base-chain USDC to pay an address that chargeMpp only ever verifies
   // against Tempo — see docs/x402/STRATEGY.md §7 defect 5.
   const paymentNetwork = process.env.TEMPO_TESTNET === "true" ? "tempo-testnet" : "tempo";
+  // The token the Tempo rail actually settles in (U2): chargeMpp uses mppx's
+  // own defaults -- USDC (USDC.e) on mainnet, pathUSD on testnet (mppx
+  // tempo/internal/defaults.js `currency` by chain id; both 6 decimals).
+  const tempoAsset = process.env.TEMPO_TESTNET === "true" ? "pathUSD" : "USDC";
   // Token rail leads when configured: on-chain USDC settles in seconds with no
   // card-network intermediaries and no chargeback exposure, so it is the rail
   // AXIS prefers agents to pick. Order here mirrors the wire-level challenge
@@ -499,11 +503,11 @@ export function build402NegotiationBody(
       ? [
           {
             scheme: usdcScheme,
-            asset: "USDC",
+            asset: tempoAsset,
             network: paymentNetwork,
             price_usd: standardUsd,
             lite_price_usd: liteUsd,
-            summary: `USDC on ${paymentNetwork} @ $${standardUsd} per ${tool} call${liteSuffix}`,
+            summary: `${tempoAsset} on ${paymentNetwork} @ $${standardUsd} per ${tool} call${liteSuffix}`,
             settlement: "on-chain, deterministic finality in seconds",
             intermediaries: "none — direct to recipient address",
             chargeback_exposure: "none (on-chain settlement is final)",
@@ -544,7 +548,7 @@ export function build402NegotiationBody(
     payment_rails: paymentRails,
     x402: {
       amount: String(tier.standard_cents * 10_000),
-      asset: "USDC",
+      asset: tempoAsset,
       network: paymentNetwork,
       payTo: paymentRecipient,
     },

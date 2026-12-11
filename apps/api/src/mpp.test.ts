@@ -644,3 +644,27 @@ describe("PRICING_TIERS covers every metered tool explicitly", () => {
     }
   });
 });
+
+// U2: the Tempo rail settles pathUSD on testnet (mppx's default there), USDC on
+// mainnet; the 402 body must name the asset it will actually settle.
+describe("build402NegotiationBody -- the Tempo asset is named as settled (U2)", () => {
+  afterEach(() => { delete process.env.TEMPO_TESTNET; delete process.env.TEMPO_RECIPIENT_ADDRESS; });
+  const rail = (b: Record<string, unknown>) =>
+    (b.payment_rails as Array<{ scheme: string; asset?: string; summary: string }>).find((r) => r.scheme === "mppx/tempo")!;
+
+  it("testnet: pathUSD in x402.asset and the rail", () => {
+    process.env.TEMPO_TESTNET = "true";
+    process.env.TEMPO_RECIPIENT_ADDRESS = "0xDeAdBeEf00000000000000000000000000000001";
+    const body = build402NegotiationBody("analyze_repo") as Record<string, unknown>;
+    expect((body.x402 as { asset: string }).asset).toBe("pathUSD");
+    expect(rail(body).asset).toBe("pathUSD");
+    expect(rail(body).summary).toContain("pathUSD on tempo-testnet");
+  });
+
+  it("mainnet: USDC", () => {
+    process.env.TEMPO_RECIPIENT_ADDRESS = "0xDeAdBeEf00000000000000000000000000000001";
+    const body = build402NegotiationBody("analyze_repo") as Record<string, unknown>;
+    expect((body.x402 as { asset: string }).asset).toBe("USDC");
+    expect(rail(body).asset).toBe("USDC");
+  });
+});
