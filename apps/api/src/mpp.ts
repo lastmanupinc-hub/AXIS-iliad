@@ -149,6 +149,44 @@ function getMppx(): AnyMppx | null {
   return inst;
 }
 
+/**
+ * Minor units (ChargeOptions.amount: whole cents when decimals is 2) to the
+ * DECIMAL amount mppx's request schemas expect. mppx scales `amount` by
+ * `decimals` itself (viem parseUnits: "3" at decimals 2 -> 300 base units), so
+ * handing it the cents string asked for 100x the price ("300" cents became
+ * $300 on Stripe and 300 USDC on Tempo). Exact string arithmetic, no floats:
+ * "300",2 -> "3"; "50",2 -> "0.5"; "1",2 -> "0.01". Throws on anything that
+ * is not a whole, non-negative number of minor units, so a caller passing a
+ * decimal by mistake is refused (chargeMpp returns null) instead of being
+ * charged a wrong amount.
+ */
+export function minorUnitsToDecimal(amount: string, decimals: number): string {
+  if (!/^\d+$/.test(amount)) {
+    throw new Error(`chargeMpp: amount must be whole minor units (e.g. "300" for $3.00), got "${amount}"`);
+  }
+  if (!Number.isInteger(decimals) || decimals < 0) {
+    throw new Error(`chargeMpp: decimals must be a non-negative integer, got ${decimals}`);
+  }
+  const digits = amount.replace(/^0+(?=\d)/, "");
+  if (decimals === 0) return digits;
+  const padded = digits.padStart(decimals + 1, "0");
+  const whole = padded.slice(0, padded.length - decimals);
+  const frac = padded.slice(padded.length - decimals).replace(/0+$/, "");
+  return frac ? `${whole}.${frac}` : whole;
+}
+
+/**
+ * Stripe's minimum charge in minor units for the currencies this API charges
+ * in (https://docs.stripe.com/currencies#minimum-and-maximum-charge-amounts;
+ * the same figure mppx's stripe.charge canOffer uses).
+ */
+const STRIPE_MINIMUM_MINOR_UNITS: Record<string, number> = { usd: 50 };
+
+function belowStripeMinimum(amountMinor: string, currency: string): boolean {
+  const min = STRIPE_MINIMUM_MINOR_UNITS[currency.toLowerCase()];
+  return min !== undefined && Number(amountMinor) < min;
+}
+
 /** Strip non-ASCII characters that break HTTP ByteString headers (undici). */
 function toAscii(str: string): string {
   return str.replace(/[–—]/g, "-").replace(/[""'']/g, '"').replace(/…/g, "...");
@@ -177,6 +215,20 @@ export async function chargeMpp(
     return null;
   }
 
+  // One conversion for both rails: mppx takes a decimal amount and scales it
+  // by each rail's own `decimals` (Stripe 2 -> cents, Tempo 6 -> USDC base
+  // units), so the same human amount is the same price on both.
+  // A malformed amount is refused like any other mppx failure below (null:
+  // the caller answers 402 without a challenge, nothing is collected) --
+  // never guessed at, never charged.
+  let decimalAmount: string;
+  try {
+    decimalAmount = minorUnitsToDecimal(options.amount, options.decimals);
+  } catch (err) {
+    console.error(`[MPP] refused - ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+
   // Sanitise all string fields — mppx embeds these into HTTP headers
   // which require ASCII-only ByteString values.
   const safeDescription = options.description ? toAscii(options.description) : undefined;
@@ -198,23 +250,32 @@ export async function chargeMpp(
     // Accept-Payment ranking still overrides per protocol.
     handler = inst.compose(
       [inst.tempo.charge, {
-        amount: options.amount,
+        amount: decimalAmount,
         currency: tempoCurrency,
         decimals: 6,          // USDC uses 6 decimals
         recipient: tempoRecipient,
         description: safeDescription,
       }],
       [inst.stripe.charge, {
-        amount: options.amount,
+        amount: decimalAmount,
         currency: options.currency,
         decimals: options.decimals,
         description: safeDescription,
         meta: safeMeta,
       }],
     ) as (req: globalThis.Request) => Promise<MppResult>;
+  } else if (belowStripeMinimum(options.amount, options.currency)) {
+    // Stripe alone cannot settle an amount under its minimum charge (USD:
+    // $0.50) -- a challenge for it would be unpayable. mppx's compose() drops
+    // the Stripe offer below the same minimum when Tempo is configured
+    // (stripe.charge canOffer); with Stripe as the only rail there is nothing
+    // to offer, so refuse like "not configured" and let the caller answer
+    // with its own 402 body (credits, lite mode, upgrade).
+    console.warn(`[MPP] ${options.amount} ${options.currency} is under Stripe's minimum charge and no other rail is configured - ${safeDescription ?? "AXIS API credit"}`);
+    return null;
   } else {
     handler = inst["stripe/charge"]({
-      amount: options.amount,
+      amount: decimalAmount,
       currency: options.currency,
       decimals: options.decimals,
       description: safeDescription,

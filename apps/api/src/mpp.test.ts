@@ -3,7 +3,8 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import http from "node:http";
-import { chargeMpp, resetMppxCache } from "./mpp.js";
+import { Challenge } from "mppx";
+import { chargeMpp, resetMppxCache, minorUnitsToDecimal } from "./mpp.js";
 import { resolveAgentMode, priceForMode, getPricingTier, build402NegotiationBody, PRICING_TIERS, computeLargeBodySurchargeCents, LARGE_BODY_SURCHARGE_FREE_CAP_BYTES, LARGE_BODY_SURCHARGE_HARD_CEILING_BYTES } from "./mpp.js";
 import { resolveAuth } from "./billing.js";
 import { METERED_MCP_TOOLS } from "./mcp-runtime.js";
@@ -88,7 +89,7 @@ describe("chargeMpp -- no STRIPE_SECRET_KEY", () => {
     const req = { headers: {}, method: "POST" } as unknown as http.IncomingMessage;
     const res = { writeHead: () => {}, end: () => {} } as unknown as http.ServerResponse;
     const result = await chargeMpp(req, res, {
-      amount: "1.00",
+      amount: "100",
       currency: "usd",
       decimals: 2,
       description: "test",
@@ -107,7 +108,7 @@ describe("chargeMpp -- no STRIPE_SECRET_KEY", () => {
       const req = { headers: {}, method: "POST" } as unknown as http.IncomingMessage;
       const res = { writeHead: () => {}, end: () => {} } as unknown as http.ServerResponse;
       const result = await chargeMpp(req, res, {
-        amount: "1.00",
+        amount: "100",
         currency: "usd",
         decimals: 2,
         description: "test",
@@ -215,6 +216,126 @@ describe("chargeMpp -- with TEMPO_RECIPIENT_ADDRESS", () => {
     const auth = (headers.get("www-authenticate") ?? "").toLowerCase();
     expect(auth).toContain("stripe");
     expect(auth).toContain("tempo");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// chargeMpp - the challenge asks for the overage, not 100x it (bug check F1)
+// ---------------------------------------------------------------------------
+//
+// ChargeOptions.amount is in minor units (cents, decimals 2) -- that is what
+// settleOverageCash passes. mppx's request schemas treat `amount` as a DECIMAL
+// amount and scale it by `decimals` (viem parseUnits), so handing mppx "300"
+// cents asked for $300 on Stripe and 300 USDC on Tempo. Each rail's challenge
+// must carry cents x 10^(decimals - 2) base units: 300 on Stripe (decimals 2),
+// 3,000,000 on Tempo (decimals 6) -- the same figure the 402 JSON body's
+// x402.amount states (standard_cents * 10_000).
+
+function startServerCharging(cents: number): Promise<http.Server> {
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      void chargeMpp(req, res, { amount: String(cents), currency: "usd", decimals: 2, description: "overage" });
+    });
+    server.listen(0, "127.0.0.1", () => resolve(server));
+  });
+}
+
+async function challengeAmounts(server: http.Server): Promise<Record<string, string>> {
+  const res = await fetch("http://127.0.0.1:" + serverPort(server) + "/analyze", { method: "POST", body: "{}" });
+  await res.text();
+  expect(res.status).toBe(402);
+  const out: Record<string, string> = {};
+  for (const c of Challenge.fromHeadersList(res.headers)) out[c.method] = String(c.request.amount);
+  return out;
+}
+
+describe("chargeMpp -- challenge amount is the overage on every rail (F1)", () => {
+  let server: http.Server | undefined;
+
+  afterEach(async () => {
+    if (server) await stopServer(server);
+    server = undefined;
+    delete process.env.STRIPE_SECRET_KEY;
+    delete process.env.TEMPO_RECIPIENT_ADDRESS;
+    resetMppxCache();
+  });
+
+  it("Stripe alone: 300 cents is challenged as 300 base units ($3.00), not $300", async () => {
+    process.env.STRIPE_SECRET_KEY = "sk_test_fake_key_for_mpp_tests";
+    delete process.env.TEMPO_RECIPIENT_ADDRESS;
+    resetMppxCache();
+    server = await startServerCharging(300);
+    const amounts = await challengeAmounts(server);
+    expect(amounts.stripe).toBe(String(300 * 10 ** (2 - 2)));
+  });
+
+  it("both rails: Stripe 300 cents -> 300; Tempo (decimals 6) -> 3,000,000 (= x402.amount)", async () => {
+    process.env.STRIPE_SECRET_KEY = "sk_test_fake_key_for_mpp_tests";
+    process.env.TEMPO_RECIPIENT_ADDRESS = "0xDeAdBeEf00000000000000000000000000000001";
+    resetMppxCache();
+    server = await startServerCharging(300);
+    const amounts = await challengeAmounts(server);
+    expect(amounts.stripe).toBe(String(300 * 10 ** (2 - 2)));
+    expect(amounts.tempo).toBe(String(300 * 10 ** (6 - 2)));
+    expect(amounts.tempo).toBe(String(300 * 10_000));
+  });
+
+  it("sub-dollar and single-cent overages keep their exact value; Stripe is offered only from its $0.50 minimum", async () => {
+    process.env.STRIPE_SECRET_KEY = "sk_test_fake_key_for_mpp_tests";
+    process.env.TEMPO_RECIPIENT_ADDRESS = "0xDeAdBeEf00000000000000000000000000000001";
+    resetMppxCache();
+    for (const cents of [1, 15, 49, 50, 1234]) {
+      server = await startServerCharging(cents);
+      const amounts = await challengeAmounts(server);
+      expect(amounts.tempo).toBe(String(cents * 10_000));
+      // mppx's stripe.charge canOffer drops Stripe under Stripe's own minimum.
+      expect(amounts.stripe).toBe(cents >= 50 ? String(cents) : undefined);
+      await stopServer(server);
+      server = undefined;
+    }
+  });
+
+  it("Stripe alone under its minimum: no unpayable challenge, the caller's own 402 answers (null)", async () => {
+    process.env.STRIPE_SECRET_KEY = "sk_test_fake_key_for_mpp_tests";
+    delete process.env.TEMPO_RECIPIENT_ADDRESS;
+    resetMppxCache();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const res = { writeHead: vi.fn(), end: vi.fn(), setHeader: vi.fn() } as unknown as http.ServerResponse;
+    const result = await chargeMpp({} as http.IncomingMessage, res, { amount: "15", currency: "usd", decimals: 2 });
+    expect(result).toBeNull();
+    expect((res.writeHead as unknown as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+});
+
+describe("chargeMpp -- a decimal amount is refused, never charged (F1)", () => {
+  afterEach(() => { delete process.env.STRIPE_SECRET_KEY; resetMppxCache(); });
+  it("returns null and writes no challenge for amount '1.00'", async () => {
+    process.env.STRIPE_SECRET_KEY = "sk_test_fake_key_for_mpp_tests";
+    resetMppxCache();
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const req = {} as http.IncomingMessage;
+    const res = { writeHead: vi.fn(), end: vi.fn(), setHeader: vi.fn() } as unknown as http.ServerResponse;
+    const result = await chargeMpp(req, res, { amount: "1.00", currency: "usd", decimals: 2 });
+    expect(result).toBeNull();
+    expect((res.writeHead as unknown as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
+    spy.mockRestore();
+  });
+});
+
+describe("minorUnitsToDecimal (F1)", () => {
+  it("converts minor units to the decimal amount mppx scales", () => {
+    expect(minorUnitsToDecimal("300", 2)).toBe("3");
+    expect(minorUnitsToDecimal("50", 2)).toBe("0.5");
+    expect(minorUnitsToDecimal("1", 2)).toBe("0.01");
+    expect(minorUnitsToDecimal("1234", 2)).toBe("12.34");
+    expect(minorUnitsToDecimal("0", 2)).toBe("0");
+    expect(minorUnitsToDecimal("7", 0)).toBe("7");
+  });
+  it("refuses anything that is not a whole number of minor units", () => {
+    expect(() => minorUnitsToDecimal("1.00", 2)).toThrow();
+    expect(() => minorUnitsToDecimal("-5", 2)).toThrow();
+    expect(() => minorUnitsToDecimal("", 2)).toThrow();
   });
 });
 

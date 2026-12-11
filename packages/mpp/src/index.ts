@@ -29,11 +29,17 @@ import type { IncomingMessage } from "node:http";
 // ─── Types ────────────────────────────────────────────────────────
 
 export type ChargeOptions = {
-  /** Amount in smallest currency unit as a string, e.g. "50" for $0.50 USD. */
+  /**
+   * Amount in MINOR units (whole cents when `decimals` is 2) as a string of
+   * digits, e.g. "50" for $0.50 USD, "300" for $3.00. Never a decimal string.
+   * `chargeMpp` converts it once to the decimal amount mppx expects (mppx
+   * scales `amount` by `decimals`; passing cents straight through asked for
+   * 100x the price) and offers that same amount on every rail.
+   */
   amount: string;
   /** ISO 4217 currency code, e.g. "usd". */
   currency: string;
-  /** Decimal precision for display (2 for USD). */
+  /** Decimal places of `currency`'s minor unit (2 for USD); `amount` is counted in it. */
   decimals: number;
   /** Human-readable payment description shown to the payer. */
   description?: string;
