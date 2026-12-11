@@ -24,6 +24,10 @@ vi.mock("./github.js", () => ({
     skipped_count: 0,
     total_bytes: 120,
   })),
+  // F6: the server's GITHUB_TOKEN is offered only for a repo GitHub reports
+  // public. No server token is configured here, so the real helper would
+  // answer undefined without a network call; the mock says the same.
+  serverGitHubTokenForPublicRepo: vi.fn(async () => undefined),
 }));
 
 let server: Server;
