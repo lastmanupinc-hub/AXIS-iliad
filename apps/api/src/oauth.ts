@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { sendJSON, sendError, readBody } from "./router.js";
 import { ErrorCode, log } from "./logger.js";
-import { SESSION_COOKIE, readSessionCookie, ADMIN_COOKIE, constantTimeEqual } from "./billing.js";
+import { SESSION_COOKIE, readSessionCookie, ADMIN_COOKIE, readAdminCookie, constantTimeEqual } from "./billing.js";
 import {
   createOAuthState,
   consumeOAuthState,
@@ -18,6 +18,9 @@ import {
   upsertAccountByGoogle,
   resolveApiKey,
   discardAccountSnapshotContent,
+  createAdminSession,
+  revokeAdminSession,
+  accountHasSocialIdentity,
   type Account,
 } from "@axis/snapshots";
 
@@ -288,7 +291,7 @@ export async function handleOAuthExchange(
   // regardless of which OAuth provider produced this code (GitHub/Google
   // both funnel through this one exchange).
   const resolved = await resolveApiKey(rawKey);
-  const ownerCookie = ownerAdminCookieFor(resolved?.account, webAppUrl);
+  const ownerCookie = await ownerAdminCookieFor(resolved?.account, webAppUrl);
   if (ownerCookie) cookies.push(ownerCookie);
   res.setHeader("Set-Cookie", cookies);
   sendJSON(res, 200, { api_key: rawKey });
@@ -320,10 +323,11 @@ export async function handleCreateSession(
   }
   res.setHeader("Cache-Control", "no-store");
   const webAppUrl = getOAuthConfig().webAppUrl;
+  // No owner auto-admin here (bug check F2): a pasted API key is a credential
+  // that lives in scripts and MCP configs, not a sign-in by the person. The
+  // owner gets admin from a social sign-in (handleOAuthExchange) or by typing
+  // the admin key (POST /v1/admin/session).
   const cookies = [sessionCookie(encodeURIComponent(apiKey), SESSION_COOKIE_MAX_AGE_S, webAppUrl)];
-  // Owner auto-admin — see ownerAdminCookieFor's doc comment.
-  const ownerCookie = ownerAdminCookieFor(resolved.account, webAppUrl);
-  if (ownerCookie) cookies.push(ownerCookie);
   res.setHeader("Set-Cookie", cookies);
   sendJSON(res, 200, { ok: true });
 }
@@ -351,35 +355,40 @@ function adminCookie(value: string, maxAgeSeconds: number, webAppUrl: string): s
 
 /**
  * Owner-identity auto-admin: when AXIS_OWNER_EMAIL is configured and the
- * account that just logged in (any provider — GitHub/Google — or a pasted
- * key) has that exact email, return a Set-Cookie string granting the
- * admin-elevation cookie ALONGSIDE the normal session cookie. Lets the owner
- * log in with GitHub and get "the normal experience plus the analytics
- * page" from that one login, no separate key-entry step (AdminPage.tsx's
- * form still works as a fallback for anyone else who holds the raw key).
- * Returns null when unconfigured, the account isn't the owner, or
- * ADMIN_API_KEY itself isn't set (nothing to grant). Case-insensitive email
- * compare — OAuth providers and the create-account form don't guarantee a
- * consistent case.
+ * account that just signed in through GitHub or Google (the one-time hand-off
+ * code only those callbacks mint) has that exact email, return a Set-Cookie
+ * string granting an admin session ALONGSIDE the normal session cookie. Lets
+ * the owner log in with GitHub and get "the normal experience plus the
+ * analytics page" from that one login (AdminPage.tsx's key form still works).
+ *
+ * Bug check F2: an address match alone is not proof. The account must also
+ * have a verified address AND a linked GitHub/Google identity, so an email
+ * sign-up that merely typed the owner's address never qualifies. The cookie
+ * carries a random, expiring session token (admin_sessions), never
+ * ADMIN_API_KEY. Returns null when unconfigured, the account isn't the
+ * owner, or ADMIN_API_KEY itself isn't set (admin is off). Case-insensitive
+ * email compare — providers don't guarantee a consistent case.
  */
-function ownerAdminCookieFor(account: Account | null | undefined, webAppUrl: string): string | null {
+async function ownerAdminCookieFor(account: Account | null | undefined, webAppUrl: string): Promise<string | null> {
   const ownerEmail = process.env.AXIS_OWNER_EMAIL;
   const adminKey = process.env.ADMIN_API_KEY;
   if (!ownerEmail || !adminKey || !account) return null;
   if (account.email.toLowerCase() !== ownerEmail.toLowerCase()) return null;
-  return adminCookie(encodeURIComponent(adminKey), ADMIN_COOKIE_MAX_AGE_S, webAppUrl);
+  if (!account.email_verified_at) return null;
+  if (!(await accountHasSocialIdentity(account.account_id))) return null;
+  const token = await createAdminSession("owner_social_login", ADMIN_COOKIE_MAX_AGE_S);
+  log("info", "admin_session_issued", { source: "owner_social_login", account_id: account.account_id });
+  return adminCookie(encodeURIComponent(token), ADMIN_COOKIE_MAX_AGE_S, webAppUrl);
 }
 
 /**
  * POST /v1/admin/session — exchange the raw ADMIN_API_KEY for an HttpOnly
  * admin-elevation cookie. The key is typed once by the owner and never
- * persisted client-side in any JS-readable form (no localStorage/
- * sessionStorage) — same posture as the SESSION_COOKIE cutover (H1),
- * extended to cover the admin gate so the owner's own browser can load
- * admin-only pages (Admin Analytics) without a script/curl round-trip.
+ * persisted client-side in any form: the cookie carries a random, expiring
+ * admin-session token checked server-side (bug check F2), not the key.
  * billing.ts's isAdminCaller() accepts this cookie as an alternative to the
- * Authorization/X-Axis-Key header — same secret, a JS-unreadable transport.
- * Deny-by-default: a wrong key never sets anything, just a 403.
+ * Authorization/X-Axis-Key header. Deny-by-default: a wrong key never sets
+ * anything, just a 403.
  */
 export async function handleAdminSessionLogin(
   req: IncomingMessage,
@@ -406,23 +415,30 @@ export async function handleAdminSessionLogin(
     sendError(res, 403, ErrorCode.FORBIDDEN, "Invalid admin key");
     return;
   }
+  const token = await createAdminSession("admin_key", ADMIN_COOKIE_MAX_AGE_S);
   res.setHeader("Cache-Control", "no-store");
-  res.setHeader("Set-Cookie", adminCookie(encodeURIComponent(adminKey), ADMIN_COOKIE_MAX_AGE_S, getOAuthConfig().webAppUrl));
+  res.setHeader("Set-Cookie", adminCookie(encodeURIComponent(token), ADMIN_COOKIE_MAX_AGE_S, getOAuthConfig().webAppUrl));
   sendJSON(res, 200, { ok: true });
 }
 
-/** DELETE /v1/admin/session — clear the admin-elevation cookie.
- *  Not `async`: it awaits nothing (clearing a cookie is two header writes),
- *  and the router only needs a Promise-returning handler — same shape as
- *  handleGlamaJson and the other synchronous handlers in handlers.ts. */
-export function handleAdminSessionLogout(
-  _req: IncomingMessage,
+/** DELETE /v1/admin/session — end the admin session the browser presents
+ *  (revoked server-side, so a copied cookie stops working too) and clear the
+ *  admin-elevation cookie. A revocation failure never blocks the clear. */
+export async function handleAdminSessionLogout(
+  req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
+  const token = readAdminCookie(req);
+  if (token) {
+    try {
+      await revokeAdminSession(token);
+    } catch (err) {
+      log("error", "admin_session_revoke_failed", { message: err instanceof Error ? err.message : String(err) });
+    }
+  }
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Set-Cookie", adminCookie("", 0, getOAuthConfig().webAppUrl));
   sendJSON(res, 200, { ok: true });
-  return Promise.resolve();
 }
 
 /**

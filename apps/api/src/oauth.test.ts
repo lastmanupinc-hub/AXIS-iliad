@@ -1,11 +1,11 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import type { Server } from "node:http";
-import { resetTestDb, createOAuthState, getAccountByGitHubId, getAccountByGoogleId, createAccount, createApiKey, createSnapshot, getSnapshot, saveGeneratorResult, getGeneratorResult } from "@axis/snapshots";
+import { resetTestDb, createOAuthState, getAccountByGitHubId, getAccountByGoogleId, createAccount, createApiKey, createSnapshot, getSnapshot, saveGeneratorResult, getGeneratorResult, createAuthCode, createAdminSession, linkGitHubId } from "@axis/snapshots";
 import { Router } from "./router.js";
 import { startTestServer } from "./test-helpers.js";
 import { handleGitHubOAuthStart, handleGitHubOAuthCallback, handleGoogleOAuthStart, handleGoogleOAuthCallback, handleOAuthExchange, handleOAuthLogout, handleCreateSession, handleAdminSessionLogin, handleAdminSessionLogout } from "./oauth.js";
 import { handleAdminStats } from "./admin.js";
-import { resolveAuth } from "./billing.js";
+import { resolveAuth, isAdminCaller } from "./billing.js";
 import { sendJSON } from "./router.js";
 import { resetRateLimits } from "./rate-limiter.js";
 
@@ -350,6 +350,9 @@ describe("OAuth API routes", () => {
       const setCookie = exch.headers["set-cookie"];
       expect(setCookie).toContain("axis_session=");
       expect(setCookie).toContain("axis_admin=");
+      // F2: the cookie carries a random session token, never the admin key itself.
+      expect(setCookie).not.toContain(process.env.ADMIN_API_KEY!);
+      expect(setCookie).not.toContain(encodeURIComponent(process.env.ADMIN_API_KEY!));
 
       // The admin cookie actually works, not just present in the header —
       // resolveAuth() from GET /whoami earlier in this file already proves
@@ -652,6 +655,8 @@ describe("OAuth API routes", () => {
       expect(setCookie).toContain("HttpOnly");
       expect(setCookie).toContain("SameSite=Lax");
       expect(setCookie).toContain("Path=/");
+      // F2: never the admin key itself in a cookie.
+      expect(setCookie).not.toContain(ADMIN_KEY);
 
       // No Authorization/X-Axis-Key header — the session + admin cookies
       // together must satisfy requireAuth + isAdminCaller on a real route.
@@ -696,14 +701,32 @@ describe("OAuth API routes", () => {
       expect(clearedCookie).toContain("axis_admin=;");
       expect(clearedCookie).toContain("Max-Age=0");
 
-      // The old cookie value itself is still technically valid if replayed —
-      // logout clears the browser's copy server-side, it doesn't revoke the
-      // secret (no server-side revocation list exists for either cookie,
-      // same as SESSION_COOKIE/logout). Confirm the ORIGINAL admin cookie
-      // still authenticates, then confirm a client that actually drops it
-      // (as a real browser does on Set-Cookie Max-Age=0) is locked out again.
-      expect((await req("GET", "/v1/admin/stats", undefined, { Cookie: `${sessionCookie}; ${adminCookie}` })).status).toBe(200);
+      // F2: the session is revoked server-side when the browser presents it on
+      // logout, so a replayed copy of the old cookie is refused too.
+      const logout2 = await req("DELETE", "/v1/admin/session", undefined, { Cookie: adminCookie });
+      expect(logout2.status).toBe(200);
+      expect((await req("GET", "/v1/admin/stats", undefined, { Cookie: `${sessionCookie}; ${adminCookie}` })).status).toBe(403);
       expect((await req("GET", "/v1/admin/stats", undefined, { Cookie: sessionCookie })).status).toBe(403);
+    });
+
+    it("F2: a cookie holding the raw admin key is refused (cookies carry session tokens only)", async () => {
+      const sessionCookie = await realAccountSessionCookie("admin-cookie-rawkey@example.com");
+      const stats = await req("GET", "/v1/admin/stats", undefined, { Cookie: `${sessionCookie}; axis_admin=${encodeURIComponent(ADMIN_KEY)}` });
+      expect(stats.status).toBe(403);
+    });
+
+    it("F2: an expired admin session is refused", async () => {
+      const sessionCookie = await realAccountSessionCookie("admin-cookie-expired@example.com");
+      const token = await createAdminSession("admin_key", -60);
+      const stats = await req("GET", "/v1/admin/stats", undefined, { Cookie: `${sessionCookie}; axis_admin=${encodeURIComponent(token)}` });
+      expect(stats.status).toBe(403);
+    });
+
+    it("F2: the admin key in a header still passes isAdminCaller for scripts (unchanged)", async () => {
+      const asReq = (headers: Record<string, string>) => ({ headers } as unknown as import("node:http").IncomingMessage);
+      expect(await isAdminCaller(asReq({ "x-axis-key": ADMIN_KEY }))).toBe(true);
+      expect(await isAdminCaller(asReq({ authorization: `Bearer ${ADMIN_KEY}` }))).toBe(true);
+      expect(await isAdminCaller(asReq({ "x-axis-key": "wrong" }))).toBe(false);
     });
 
     it("returns 503 when ADMIN_API_KEY is not configured", async () => {
@@ -752,17 +775,46 @@ describe("OAuth API routes", () => {
       process.env.ADMIN_API_KEY = OWNER_ADMIN_KEY;
     });
 
-    it("pasting the owner's own API key (handleCreateSession) also grants admin", async () => {
+    it("F2: pasting the owner's own API key (handleCreateSession) grants the session only, never admin", async () => {
       process.env.AXIS_OWNER_EMAIL = "paste-owner-match@example.com";
       try {
-        const account = await createAccount("Owner Paste", "paste-owner-match@example.com");
+        const account = await createAccount("Owner Paste", "paste-owner-match@example.com", "free", { email_verified_at: new Date().toISOString() });
+        await linkGitHubId(account.account_id, "88000001");
         const { rawKey } = await createApiKey(account.account_id);
 
         const res = await req("POST", "/v1/auth/session", { api_key: rawKey });
         expect(res.status).toBe(200);
         const setCookie = res.headers["set-cookie"];
         expect(setCookie).toContain("axis_session=");
-        expect(setCookie).toContain("axis_admin=");
+        expect(setCookie).not.toContain("axis_admin=");
+      } finally {
+        delete process.env.AXIS_OWNER_EMAIL;
+      }
+    });
+
+    it("F2: a sign-in hand-off for an UNVERIFIED account with the owner's email grants no admin", async () => {
+      process.env.AXIS_OWNER_EMAIL = "owner-unverified@example.com";
+      try {
+        const account = await createAccount("Squatter", "owner-unverified@example.com", "free", { email_verified_at: null });
+        await linkGitHubId(account.account_id, "88000002");
+        const { rawKey } = await createApiKey(account.account_id);
+        const exch = await req("POST", "/v1/auth/exchange", { code: await createAuthCode(rawKey) });
+        expect(exch.status).toBe(200);
+        expect(exch.headers["set-cookie"]).toContain("axis_session=");
+        expect(exch.headers["set-cookie"]).not.toContain("axis_admin=");
+      } finally {
+        delete process.env.AXIS_OWNER_EMAIL;
+      }
+    });
+
+    it("F2: a verified owner-email account with no GitHub/Google identity gets no admin", async () => {
+      process.env.AXIS_OWNER_EMAIL = "owner-nosocial@example.com";
+      try {
+        const account = await createAccount("No Social", "owner-nosocial@example.com", "free", { email_verified_at: new Date().toISOString() });
+        const { rawKey } = await createApiKey(account.account_id);
+        const exch = await req("POST", "/v1/auth/exchange", { code: await createAuthCode(rawKey) });
+        expect(exch.status).toBe(200);
+        expect(exch.headers["set-cookie"]).not.toContain("axis_admin=");
       } finally {
         delete process.env.AXIS_OWNER_EMAIL;
       }

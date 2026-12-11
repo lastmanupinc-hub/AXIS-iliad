@@ -249,6 +249,15 @@ export {
   upsertAccountByGoogle,
 } from "./oauth-store.js";
 
+// Admin sessions (bug check F2): random, expiring admin-elevation tokens
+export type { AdminSessionSource } from "./admin-session-store.js";
+export {
+  createAdminSession,
+  isValidAdminSession,
+  revokeAdminSession,
+  accountHasSocialIdentity,
+} from "./admin-session-store.js";
+
 // Email Notifications
 export type { EmailTemplate, EmailMessage, EmailDelivery, EmailProvider } from "./email-store.js";
 export {

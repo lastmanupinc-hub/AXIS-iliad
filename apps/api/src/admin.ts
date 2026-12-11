@@ -42,7 +42,7 @@ export async function requireAdmin(req: IncomingMessage, res: ServerResponse): P
     return null;
   }
 
-  if (!isAdminCaller(req)) {
+  if (!(await isAdminCaller(req))) {
     sendError(res, 403, "FORBIDDEN", "Admin access required");
     return null;
   }

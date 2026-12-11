@@ -1013,6 +1013,21 @@ CREATE INDEX IF NOT EXISTS idx_agentic_commerce_index_status ON agentic_commerce
     sql: `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS email_verified_at TEXT;
 UPDATE accounts SET email_verified_at = created_at WHERE email_verified_at IS NULL;`,
   },
+  {
+    // Admin sessions (bug check F2, 2026-12-10): the admin-elevation cookie used to carry ADMIN_API_KEY itself, and
+    // the owner auto-admin handed that key to any account whose address matched AXIS_OWNER_EMAIL. The cookie now
+    // carries a random token whose SHA-256 is stored here with an expiry; isAdminCaller checks it server-side, and
+    // DELETE /v1/admin/session removes the row. Postgres, not process memory: the API runs on more than one machine.
+    version: 50,
+    name: "admin_sessions",
+    sql: `CREATE TABLE IF NOT EXISTS admin_sessions (
+  token_hash TEXT PRIMARY KEY,
+  source TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_at);`,
+  },
 ];
 
 /**

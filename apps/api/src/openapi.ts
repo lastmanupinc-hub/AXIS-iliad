@@ -1602,13 +1602,13 @@ export function buildOpenApiSpec(): OpenApiSpec {
       },
       "/v1/admin/session": {
         post: {
-          summary: "Admin: exchange the owner ADMIN_API_KEY for an HttpOnly admin-elevation cookie",
+          summary: "Admin: exchange the owner ADMIN_API_KEY for an HttpOnly admin-session cookie (a random, expiring token; never the key)",
           operationId: "createAdminSession",
           tags: ["Admin"],
           responses: { 200: { description: "Admin session established" }, 403: { description: "Invalid admin key" } },
         },
         delete: {
-          summary: "Admin: clear the admin-elevation cookie",
+          summary: "Admin: end the admin session (revoked server-side) and clear its cookie",
           operationId: "clearAdminSession",
           tags: ["Admin"],
           responses: { 200: { description: "Admin session cleared" } },

@@ -38,6 +38,7 @@ import {
   applySuiteMonthlyGrant,
   getUsageCreditSummary,
   getLastSucceededPurchase,
+  isValidAdminSession,
   PERSISTENCE_CREDIT_COSTS,
   PERSISTENCE_CREDIT_PACKS,
   type Account,
@@ -85,15 +86,14 @@ export function readSessionCookie(req: IncomingMessage): string | null {
 }
 
 /**
- * Name of the HttpOnly admin-elevation cookie set by POST /v1/admin/session.
- * Lets the owner's own browser reach admin-only pages (Admin Analytics) by
- * proving the same ADMIN_API_KEY isAdminCaller() already accepts via header
- * — just over a transport page JavaScript can never read, so a browser
- * session doesn't need to hold a JS-readable copy of the platform's single
- * highest-privilege secret (the exact anti-pattern H1 eliminated for
- * account auth — see SESSION_COOKIE above). Deliberately separate from
- * SESSION_COOKIE: this proves "holds the owner secret," not "is logged in
- * as a particular account."
+ * Name of the HttpOnly admin-elevation cookie set by POST /v1/admin/session
+ * (and by the owner's own social sign-in, oauth.ts). Lets the owner's own
+ * browser reach admin-only pages (Admin Analytics). Its value is a random,
+ * expiring admin-session token checked server-side (admin_sessions,
+ * bug check F2) -- never ADMIN_API_KEY itself, so no browser ever holds the
+ * platform's single highest-privilege secret. Deliberately separate from
+ * SESSION_COOKIE: this proves "holds an admin session," not "is logged in as
+ * a particular account."
  */
 export const ADMIN_COOKIE = "axis_admin";
 
@@ -180,28 +180,30 @@ export function constantTimeEqual(a: string, b: string): boolean {
   return timingSafeEqual(ha, hb);
 }
 
-/** True when the caller presented the ADMIN_API_KEY (owner/admin gate) —
- *  via header (scripts/CI/curl) or the HttpOnly admin-elevation cookie
- *  (the owner's own browser, see ADMIN_COOKIE above). Exported: admin.ts's
- *  requireAdmin() shares this check rather than re-parsing headers itself,
- *  so the cookie fallback covers every /v1/admin/* route too. */
-export function isAdminCaller(req: IncomingMessage): boolean {
+/** True when the caller presented the ADMIN_API_KEY via header (scripts/CI/
+ *  curl), or an unexpired admin session in the HttpOnly admin-elevation
+ *  cookie (the owner's own browser, see ADMIN_COOKIE above). Exported:
+ *  admin.ts's requireAdmin() shares this check rather than re-parsing headers
+ *  itself, so the cookie fallback covers every /v1/admin/* route too. A
+ *  cookie holding the raw key is NOT accepted (bug check F2). */
+export async function isAdminCaller(req: IncomingMessage): Promise<boolean> {
   const ownerKey = process.env.ADMIN_API_KEY;
   if (!ownerKey) return false;
 
   const authHeader = req.headers.authorization;
   const xAxisKey = req.headers["x-axis-key"];
 
-  let rawKey: string | null = null;
-  if (authHeader?.startsWith("Bearer ")) {
-    rawKey = authHeader.slice(7);
-  } else if (typeof xAxisKey === "string" && xAxisKey) {
-    rawKey = xAxisKey;
-  } else {
-    rawKey = readAdminCookie(req);
-  }
+  if (authHeader?.startsWith("Bearer ")) return constantTimeEqual(authHeader.slice(7), ownerKey);
+  if (typeof xAxisKey === "string" && xAxisKey) return constantTimeEqual(xAxisKey, ownerKey);
 
-  return rawKey !== null && constantTimeEqual(rawKey, ownerKey);
+  const sessionToken = readAdminCookie(req);
+  if (!sessionToken) return false;
+  try {
+    return await isValidAdminSession(sessionToken);
+  } catch (err) {
+    log("error", "admin_session_check_failed", { message: err instanceof Error ? err.message : String(err) });
+    return false; // fail closed
+  }
 }
 
 /**
@@ -279,7 +281,7 @@ export async function handleCreateAccount(
   // AXIS_ALLOW_SELF_SERVE_ENTITLEMENTS=true opt-in may mint paid/suite
   // accounts without payment; everyone else starts free and upgrades through
   // checkout.
-  if (tier !== "free" && !isAdminCaller(req) && !selfServeEntitlementsAllowed()) {
+  if (tier !== "free" && !(await isAdminCaller(req)) && !selfServeEntitlementsAllowed()) {
     const paymentMessage = `Creating an account at the ${tier} tier requires payment. Create a free account, then pick a plan at https://iliad.trustfabric.ai/#plans (PAI'D hosted checkout).`;
     sendError(
       res, 402, ErrorCode.PAYMENT_REQUIRED,
@@ -302,7 +304,7 @@ export async function handleCreateAccount(
   // Email verification (T106, red-team I-02): an account the owner creates with the admin key is verified at
   // creation; everyone else confirms the address through the link in the mail sent below before a metered call runs.
   const account = await createAccount(name, email, tier, {
-    email_verified_at: isAdminCaller(req) ? new Date().toISOString() : null,
+    email_verified_at: (await isAdminCaller(req)) ? new Date().toISOString() : null,
   });
 
   // Auto-generate an API key for the new account
@@ -659,7 +661,7 @@ export async function handleGetAnalyticsSummary(
   const ctx = await requireAuth(req, res);
   if (!ctx) return;
 
-  if (!isAdminCaller(req)) {
+  if (!(await isAdminCaller(req))) {
     sendError(res, 403, ErrorCode.FORBIDDEN, "Private analytics access is restricted to the owner account");
     return;
   }
@@ -720,7 +722,7 @@ export async function handleUpdateTier(
   // key or an explicit AXIS_ALLOW_SELF_SERVE_ENTITLEMENTS=true opt-in may
   // grant a higher tier directly. Downgrades remain self-serve.
   const isPaidUpgrade = TIER_RANK[tier] > TIER_RANK[previousTier];
-  if (isPaidUpgrade && !isAdminCaller(req) && !selfServeEntitlementsAllowed()) {
+  if (isPaidUpgrade && !(await isAdminCaller(req)) && !selfServeEntitlementsAllowed()) {
     const paymentMessage = `Upgrading to the ${tier} tier requires payment. Pick a plan at https://iliad.trustfabric.ai/#plans (PAI'D hosted checkout).`;
     sendError(
       res, 402, ErrorCode.PAYMENT_REQUIRED,
@@ -1083,7 +1085,7 @@ export async function handleAddCredits(
   // Deny-by-default: minting persistence credits without payment is restricted
   // to the admin key or an explicit AXIS_ALLOW_SELF_SERVE_ENTITLEMENTS=true
   // opt-in. (The suite monthly grant is auto-applied via GET /v1/account/credits.)
-  if (!isAdminCaller(req) && !selfServeEntitlementsAllowed()) {
+  if (!(await isAdminCaller(req)) && !selfServeEntitlementsAllowed()) {
     const paymentMessage = "Purchasing persistence credits requires payment. Pick a plan at https://iliad.trustfabric.ai/#plans (PAI'D hosted checkout).";
     sendError(
       res, 402, ErrorCode.PAYMENT_REQUIRED,
