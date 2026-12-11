@@ -1076,9 +1076,12 @@ export interface AccountUpdate {
 }
 
 /** PATCH /v1/account {name?, email?} — profile edit (ships behind WO-A5).
- *  Email changes are accepted with an audit-log entry (no verification yet);
- *  the server may attach a `note` saying so. */
-export async function patchAccount(update: AccountUpdate): Promise<{ account: Account; note?: string }> {
+ *  A changed email is unverified until its link is clicked: the server sends
+ *  the link and answers with `email_verification` (bug check F3). */
+export async function patchAccount(update: AccountUpdate): Promise<{
+  account: Account;
+  email_verification?: EmailVerification & { required: boolean; sent: boolean };
+}> {
   return fetchJSON("/v1/account", {
     method: "PATCH",
     body: JSON.stringify(update),

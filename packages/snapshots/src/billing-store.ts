@@ -104,10 +104,10 @@ export async function getAccountByEmail(email: string): Promise<Account | undefi
 /**
  * PATCH /v1/account (WO-A5). Returns the updated account, or "email_taken"
  * if another account already owns the normalized target email (the UNIQUE
- * constraint would otherwise surface as a raw DB error). No email-verification
- * step exists in this system (Honesty H1 — no password/verification infra),
- * so a change takes effect immediately; the caller (handlePatchAccount)
- * is expected to write an audit funnel_events row.
+ * constraint would otherwise surface as a raw DB error). A changed address is
+ * NOT verified (bug check F3): email_verified_at is cleared in the same
+ * UPDATE, so metered calls wait until the new address confirms; the caller
+ * (handlePatchAccount) sends the verification mail to it.
  */
 export async function updateAccountProfile(
   account_id: string,
@@ -126,11 +126,17 @@ export async function updateAccountProfile(
     if (owner && owner.account_id !== account_id) return "email_taken";
   }
 
-  if (nameChanged || emailChanged) {
-    await sql.run("UPDATE accounts SET name = ?, email = ? WHERE account_id = ?", [nextName, nextEmail, account_id]);
+  if (emailChanged) {
+    await sql.run(
+      "UPDATE accounts SET name = ?, email = ?, email_verified_at = NULL WHERE account_id = ?",
+      [nextName, nextEmail, account_id],
+    );
+  } else if (nameChanged) {
+    await sql.run("UPDATE accounts SET name = ? WHERE account_id = ?", [nextName, account_id]);
   }
 
-  return { account: { ...existing, name: nextName, email: nextEmail }, nameChanged, emailChanged };
+  const email_verified_at = emailChanged ? null : existing.email_verified_at;
+  return { account: { ...existing, name: nextName, email: nextEmail, email_verified_at }, nameChanged, emailChanged };
 }
 
 /**

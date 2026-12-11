@@ -161,7 +161,12 @@ export function SettingsPage({ onAuthChange }: Props) {
         email: account && profileEmail !== account.email ? profileEmail : undefined,
       });
       setAccount(result.account);
-      if (result.note) setProfileNote(result.note);
+      const ev = result.email_verification;
+      if (ev) {
+        setProfileNote(ev.sent
+          ? `Email updated. We sent a confirmation link to ${ev.email}; metered tools wait until you click it.`
+          : `Email updated, but the confirmation link could not be sent to ${ev.email}. Ask for a new one; metered tools wait until you confirm.`);
+      }
     } catch (err) {
       setError({ message: err instanceof Error ? err.message : "Failed to update profile", details: apiErrorDetails(err) });
     } finally {

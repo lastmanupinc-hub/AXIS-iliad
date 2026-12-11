@@ -437,16 +437,19 @@ export async function handlePatchAccount(
     }).catch(() => {});
   }
 
+  // A new address is unverified until its link is clicked (bug check F3):
+  // the store cleared email_verified_at; send the link to the new address.
+  // A mailer that is down never fails the change (sendVerificationEmail
+  // catches), and POST /v1/account/verification sends the link again.
+  const verification = result.emailChanged ? await sendVerificationEmail(result.account) : null;
+
   sendJSON(res, 200, {
     account: result.account,
     name_changed: result.nameChanged,
     email_changed: result.emailChanged,
-    // No email-verification flow exists in this system (Honesty H1) — an
-    // email change is live immediately. This note is the disclosure the
-    // plan asks for in place of a verification step.
-    note: result.emailChanged
-      ? "Email updated immediately — no verification step exists yet for this account type."
-      : undefined,
+    ...(verification
+      ? { email_verification: { required: true, verified: false, sent: verification.sent, email: result.account.email, resend: RESEND_PATH } }
+      : {}),
   });
 }
 

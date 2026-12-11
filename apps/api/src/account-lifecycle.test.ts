@@ -97,7 +97,7 @@ describe("PATCH /v1/account (WO-A5)", () => {
     expect(r.data.email_changed).toBe(false);
   });
 
-  it("updates email only, normalized to lowercase, with a disclosure note (no verification flow exists)", async () => {
+  it("updates email only, normalized to lowercase", async () => {
     const { key, name } = await createTestAccount();
     acctCounter += 1;
     const newEmail = `NewEmail-${acctCounter}@Test.com`;
@@ -107,7 +107,31 @@ describe("PATCH /v1/account (WO-A5)", () => {
     expect(account.email).toBe(newEmail.toLowerCase());
     expect(account.name).toBe(name);
     expect(r.data.email_changed).toBe(true);
-    expect(typeof r.data.note).toBe("string");
+  });
+
+  it("F3: an email change clears the old verification and starts a new one (no stale 'no verification' note)", async () => {
+    const { key, account_id } = await createTestAccount();
+    await sql.run("UPDATE accounts SET email_verified_at = ? WHERE account_id = ?", [new Date().toISOString(), account_id]);
+    acctCounter += 1;
+    const r = await req("PATCH", "/v1/account", { email: `moved-${acctCounter}@test.com` }, key);
+    expect(r.status).toBe(200);
+    expect((r.data.account as Record<string, unknown>).email_verified_at).toBeNull();
+    const row = await sql.one<{ email_verified_at: string | null }>("SELECT email_verified_at FROM accounts WHERE account_id = ?", [account_id]);
+    expect(row?.email_verified_at).toBeNull();
+    expect(r.data.note).toBeUndefined();
+    const ev = r.data.email_verification as Record<string, unknown>;
+    expect(ev.required).toBe(true);
+    expect(ev.verified).toBe(false);
+    expect(typeof ev.sent).toBe("boolean");
+  });
+
+  it("F3: a name-only change keeps the address verified", async () => {
+    const { key, account_id } = await createTestAccount();
+    await sql.run("UPDATE accounts SET email_verified_at = ? WHERE account_id = ?", [new Date().toISOString(), account_id]);
+    const r = await req("PATCH", "/v1/account", { name: "Renamed Only" }, key);
+    expect(r.status).toBe(200);
+    expect((r.data.account as Record<string, unknown>).email_verified_at).not.toBeNull();
+    expect(r.data.email_verification).toBeUndefined();
   });
 
   it("400s when neither field is provided", async () => {

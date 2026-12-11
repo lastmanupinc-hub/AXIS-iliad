@@ -99,7 +99,7 @@ describe("SettingsPage — email verification (T236)", () => {
 });
 
 describe("SettingsPage — profile", () => {
-  it("loads and shows the account's name and email; saving calls PATCH and shows the disclosure note", async () => {
+  it("loads and shows the account's name and email; saving calls PATCH and says a confirmation link went to the new address", async () => {
     // getAccount()/getAccountEntitlements() (GET) and patchAccount() (PATCH)
     // all hit the same "/v1/account" path — a plain substring stub can't
     // tell them apart (a PATCH-shaped override would also swallow the
@@ -107,7 +107,7 @@ describe("SettingsPage — profile", () => {
     const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/v1/account") && init?.method === "PATCH") {
-        const body = { account: { ...ACCOUNT_FREE, email: "new@example.com" }, name_changed: false, email_changed: true, note: "Email updated immediately — no verification step exists yet for this account type." };
+        const body = { account: { ...ACCOUNT_FREE, email: "new@example.com" }, name_changed: false, email_changed: true, email_verification: { required: true, verified: false, sent: true, email: "new@example.com", resend: "/v1/account/verification" } };
         return { ok: true, status: 200, json: async () => body, text: async () => "", headers: { get: () => null } } as unknown as Response;
       }
       const handlers = baseHandlers();
@@ -127,7 +127,7 @@ describe("SettingsPage — profile", () => {
     fireEvent.change(emailField, { target: { value: "new@example.com" } });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
-    await waitFor(() => expect(screen.getByText(/Email updated immediately/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/We sent a confirmation link to new@example.com/)).toBeTruthy());
     const patchCall = fetchFn.mock.calls.find((c) => (c[1] as RequestInit)?.method === "PATCH");
     expect(patchCall).toBeTruthy();
     expect(JSON.parse((patchCall![1] as RequestInit).body as string)).toEqual({ name: undefined, email: "new@example.com" });
