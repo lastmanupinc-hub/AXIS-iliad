@@ -305,12 +305,14 @@ export {
 } from "./stripe-store.js";
 
 // Usage credit metering (monthly plan credits + overage)
-export type { UsageCreditPlanId, UsageCreditSummary, UsageCreditChargeResult } from "./usage-credit-metering.js";
+export type { UsageCreditPlanId, UsageCreditSummary, UsageCreditChargeResult, UsageCreditReservation } from "./usage-credit-metering.js";
 export {
   creditsFromUsdCents,
   getUsageCreditSummary,
   previewUsageCredits,
   consumeUsageCredits,
+  reserveUsageCredits,
+  releaseUsageCredits,
   grantUsageCredits,
 } from "./usage-credit-metering.js";
 

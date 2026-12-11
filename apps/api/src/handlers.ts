@@ -40,7 +40,9 @@ import {
   recordReferralConversion,
   createReferralCode,
   getReferralCredits,
-  consumeUsageCredits,
+  reserveUsageCredits,
+  releaseUsageCredits,
+  type UsageCreditReservation,
   getCachedScrape,
   putCachedScrape,
   consumeFreeScrapes,
@@ -71,7 +73,7 @@ import { PUBLIC_API_BASE, publicUrl } from "./public-base.js";
 // ─── Referral discount wrapper ──────────────────────────────────
 
 /** Apply referral benefits (free call) before charging MPP cash overage. */
-async function chargeWithDiscounts(
+export async function chargeWithDiscounts(
   req: IncomingMessage,
   res: ServerResponse,
   accountId: string,
@@ -89,9 +91,22 @@ async function chargeWithDiscounts(
   // no included-credit draw-down even outside a trial), so it needs its own trial check
   // here directly — the whole reason settleOverageCash's own trial check isn't enough on
   // its own to cover this branch.
-  const overageCents = tier === "free"
-    ? (isFreeTrialActive() ? 0 : amountCents)
-    : (await consumeUsageCredits(accountId, tier, tool, amountCents)).effective_overage_cents;
+  //
+  // Bug check F5: the included-credit draw-down is a RESERVATION taken under the
+  // per-account lock (so concurrent calls can't all spend the same allowance),
+  // kept only if the call goes ahead. A 402 challenge, a refused payment or an
+  // unconfigured rail (null) puts it back, so an agent's challenge-then-retry
+  // draws the credits once, on the retry that pays, and a refused call records
+  // no usage.
+  let overageCents: number;
+  let reservation: UsageCreditReservation | null = null;
+  if (tier === "free") {
+    overageCents = isFreeTrialActive() ? 0 : amountCents;
+  } else {
+    const reserved = await reserveUsageCredits(accountId, tier, tool, amountCents);
+    overageCents = reserved.charge.effective_overage_cents;
+    reservation = reserved.reservation;
+  }
 
   res.setHeader("X-Axis-Request-Cost", (overageCents / 100).toFixed(2));
 
@@ -100,7 +115,28 @@ async function chargeWithDiscounts(
 
   // Collection (5th-call-free -> cash rail -> paid-call record) is delegated to the
   // shared cashier -- the same tail the MCP in-band settlement gate uses (H1).
-  return settleOverageCash(req, res, accountId, overageCents, opts);
+  let result: { status: 402 | 200 } | null;
+  try {
+    result = await settleOverageCash(req, res, accountId, overageCents, opts);
+  } catch (err) {
+    if (reservation) await releaseReservationBestEffort(reservation);
+    throw err;
+  }
+  if (reservation && (!result || result.status !== 200)) await releaseReservationBestEffort(reservation);
+  return result;
+}
+
+/** Put back a credit reservation whose call did not go ahead; never fails the response it rides on. */
+async function releaseReservationBestEffort(reservation: UsageCreditReservation): Promise<void> {
+  try {
+    await releaseUsageCredits(reservation);
+  } catch (err) {
+    log("error", "usage_credit_release_failed", {
+      account_id: reservation.account_id,
+      ledger_entry_id: reservation.ledger_entry_id,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 }
 
 /**

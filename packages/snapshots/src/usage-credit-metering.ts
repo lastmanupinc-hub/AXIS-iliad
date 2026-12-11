@@ -224,6 +224,34 @@ export async function consumeUsageCredits(
   tool: string,
   amountCents: number,
 ): Promise<UsageCreditChargeResult> {
+  return (await reserveUsageCredits(account_id, tier, tool, amountCents)).charge;
+}
+
+/**
+ * What one consume drew down, enough to put it back exactly (bug checks F5,
+ * F7). `included_credits_applied` is what the counter moved by; the ledger row
+ * is the call's usage record.
+ */
+export interface UsageCreditReservation {
+  account_id: string;
+  month_key: string;
+  ledger_entry_id: string;
+  included_credits_applied: number;
+}
+
+/**
+ * consumeUsageCredits that also returns the reservation, so a caller whose
+ * call then does not go ahead (a 402 challenge, a refused payment, a failed
+ * tool) can put the draw-down back with releaseUsageCredits. Reserving under
+ * the per-account lock BEFORE the money/work step is what keeps concurrent
+ * calls from all being admitted against the same remaining allowance.
+ */
+export async function reserveUsageCredits(
+  account_id: string,
+  tier: BillingTier,
+  tool: string,
+  amountCents: number,
+): Promise<{ charge: UsageCreditChargeResult; reservation: UsageCreditReservation }> {
   // Gather inputs on the POOL, BEFORE opening the tx — they are not the racy value, and
   // reading them outside the tx is what prevents a pool-exhaustion deadlock (a tx that
   // pins one connection and then awaits a second starves the pool once concurrent
@@ -234,7 +262,8 @@ export async function consumeUsageCredits(
   // statement on the single tx `client` connection. The advisory lock guarantees any
   // prior consume for this account has committed, so the counter re-read below is fresh
   // and the included/overage split can't lose updates under concurrency.
-  return await sql.tx<UsageCreditChargeResult>(async (client) => {
+  const ledger_entry_id = randomUUID();
+  return await sql.tx(async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(2, hashtext($1))", [account_id]);
 
     const cur = await client.query<{ included_credits_used: string | number | null }>(
@@ -272,7 +301,7 @@ export async function consumeUsageCredits(
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ),
       [
-        randomUUID(),
+        ledger_entry_id,
         account_id,
         c.month_key,
         c.summary.plan_id,
@@ -285,7 +314,35 @@ export async function consumeUsageCredits(
       ],
     );
 
-    return toChargeResult(c, tool);
+    return {
+      charge: toChargeResult(c, tool),
+      reservation: { account_id, month_key: c.month_key, ledger_entry_id, included_credits_applied: c.included_credits_applied },
+    };
+  });
+}
+
+/**
+ * Put back a reservation whose call did not go ahead: delete its usage ledger
+ * row and return its included credits to the month it drew from, under the
+ * same per-account lock. Idempotent: only the call that actually deletes the
+ * ledger row moves the counter, so a double release is a no-op. Returns
+ * whether anything was released.
+ */
+export async function releaseUsageCredits(reservation: UsageCreditReservation): Promise<boolean> {
+  return await sql.tx(async (client) => {
+    await client.query("SELECT pg_advisory_xact_lock(2, hashtext($1))", [reservation.account_id]);
+    const del = await client.query(
+      "DELETE FROM usage_credit_ledger WHERE entry_id = $1 AND account_id = $2",
+      [reservation.ledger_entry_id, reservation.account_id],
+    );
+    if ((del.rowCount ?? 0) === 0) return false;
+    if (reservation.included_credits_applied > 0) {
+      await client.query(
+        "UPDATE usage_credit_monthly SET included_credits_used = included_credits_used - $1, updated_at = $2 WHERE account_id = $3 AND month_key = $4",
+        [reservation.included_credits_applied, new Date().toISOString(), reservation.account_id, reservation.month_key],
+      );
+    }
+    return true;
   });
 }
 
