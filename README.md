@@ -133,7 +133,7 @@ AXIS exposes a **Streamable HTTP MCP server** at `https://api.iliad.trustfabric.
 |------|-------|----------|
 | **Free** | $0 | 47 artifacts across all 21 programs (Search, Skills, Debug in full) |
 | **Pro** | $3.00 / run | All 21 programs, 152 artifacts |
-| **Lite mode** | $0.15–$0.25 / run | Top-gap summary, reduced output |
+| **Lite mode** | $0.01–$1.00 / run, by tool (`X-Agent-Mode: lite`) | Reduced output. Retired for `analyze_repo` / `analyze_files`: lite there returns the free artifact set at no charge |
 
 Budget negotiation: send `X-Agent-Budget: {"budget_per_run_cents": 25}` + `X-Agent-Mode: lite` on any paid call.
 

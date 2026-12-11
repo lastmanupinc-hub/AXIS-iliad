@@ -463,3 +463,29 @@ describe("ProgramsPage output lists match the generator manifest", () => {
     }
   });
 });
+
+// Bug check F10: README's lite price, the root package.json's artifact count
+// and the hand-typed per-tool prices in handlers.ts disagreed with
+// PRICING_TIERS / counts. Held here so they cannot drift again.
+describe("prices and counts outside the guarded docs (F10)", () => {
+  const tiers = (Array.isArray(PRICING_TIERS) ? PRICING_TIERS : Object.values(PRICING_TIERS)) as Array<{ tool: string; standard_cents: number; lite_cents: number }>;
+  const usd = (c: number) => `$${(c / 100).toFixed(2)}`;
+
+  it("the root package.json description states ARTIFACT_COUNT", () => {
+    const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { description: string };
+    expect(pkg.description).toContain(`into ${TOTAL_GENERATORS} deterministic`);
+  });
+
+  it("README's lite row states the real range of non-zero lite prices", () => {
+    const lite = tiers.map((t) => t.lite_cents).filter((c) => c > 0);
+    const readme = readFileSync(join(ROOT, "README.md"), "utf8");
+    const row = readme.split("\n").find((l) => l.startsWith("| **Lite mode**"))!;
+    expect(row).toContain(`${usd(Math.min(...lite))}–${usd(Math.max(...lite))}`);
+  });
+
+  it("handlers.ts carries no hand-typed '$x.xx/call standard' tool prices", () => {
+    const src = readFileSync(join(ROOT, "apps", "api", "src", "handlers.ts"), "utf8");
+    expect(src).not.toMatch(/pricing: "\$\d+\.\d\d\/call standard/);
+    expect(src).not.toMatch(/Lite mode from \$\d/);
+  });
+});

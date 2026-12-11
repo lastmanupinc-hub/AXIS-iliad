@@ -54,7 +54,7 @@ import {
 import type { SnapshotInput, SnapshotManifest, FileEntry, BillingTier, SnapshotRecord, TierLimits } from "@axis/snapshots";
 import { buildContextMap, buildRepoProfile } from "@axis/context-engine";
 import type { ContextMap, RepoProfile } from "@axis/context-engine";
-import { generateFiles, listAvailableGenerators, gradeCompliance, programsForProduct, PRODUCT_REGISTRY, buildEstateManifest, isFreeGenerator, isPaidArtifact, GENERATOR_PROGRAMS } from "@axis/generator-core";
+import { generateFiles, listAvailableGenerators, gradeCompliance, programsForProduct, PRODUCT_REGISTRY, buildEstateManifest, isFreeGenerator, isPaidArtifact, GENERATOR_PROGRAMS, FREE_GENERATOR_COUNT } from "@axis/generator-core";
 import { buildFreeTierUpsell, buildNarrowedUpsell, PRO_UNLOCK_NOTE } from "./free-tier-upsell.js";
 import type { GeneratorResult } from "@axis/generator-core";
 import { sendJSON, readBody, sendError, isShuttingDown } from "./router.js";
@@ -215,6 +215,24 @@ const METERED_LITE_CENTS_RANGE = (() => {
   const cents = METERED_MCP_TOOLS.map((t) => getPricingTier(t).lite_cents);
   return { min: Math.min(...cents), max: Math.max(...cents) };
 })();
+
+/**
+ * "$x.xx/call standard, $y.yy lite" for a tool, from PRICING_TIERS (bug check
+ * F10: these were hand-typed and drifted, e.g. iliad_web_research's lite).
+ */
+function toolPriceLine(tool: string, standardNote = ""): string {
+  const t = getPricingTier(tool);
+  const lite = t.lite_cents > 0 ? `$${formatCents(t.lite_cents)} lite` : "free lite";
+  return `$${formatCents(t.standard_cents)}/call standard${standardNote}, ${lite}`;
+}
+
+/** What lite mode costs for analyze_repo, said from PRICING_TIERS (F10). */
+function analyzeLiteNote(): string {
+  const lite = getPricingTier("analyze_repo").lite_cents;
+  return lite > 0
+    ? `Lite mode: $${formatCents(lite)}/run.`
+    : "Lite mode is retired for analyze: it returns the free artifact set at no charge.";
+}
 
 async function buildPaymentRequiredPayload(
   tool: string,
@@ -2782,7 +2800,7 @@ export async function handlePreparePurchasing(
           snapshot_id: snapshot.snapshot_id,
         },
         budget_negotiation: {
-          note: "On 402, send X-Agent-Budget header to negotiate pricing. Lite mode from $0.25/run.",
+          note: `On 402, send X-Agent-Budget header to negotiate pricing. ${analyzeLiteNote()}`,
           header: "X-Agent-Budget",
           schema: { budget_per_run_cents: "number", spending_window: "per_call | hourly | daily | monthly" },
           lite_mode: "X-Agent-Mode: lite",
@@ -4045,8 +4063,8 @@ export function handleForAgents(
           label: "3 — Budget negotiation (lite mode)",
           step: "Agent with a $0.25 budget sends X-Agent-Budget and X-Agent-Mode: lite",
           request: { method: "POST", path: "/v1/analyze", headers: { Authorization: "Bearer ak_xxxx", "X-Agent-Budget": "{\"budget_per_run_cents\":25,\"spending_window\":\"per_call\"}", "X-Agent-Mode": "lite" }, body: { github_url: "https://github.com/acme/shop" } },
-          response: { status: 201, body: { snapshot_id: "snap_lite_xyz", artifact_count: 30, programs_executed: ["search", "skills", "debug"] } },
-          agent_action: "Lite mode succeeded at $0.15. 3 programs returned instead of the full bundle.",
+          response: { status: 201, body: { snapshot_id: "snap_lite_xyz", artifact_count: FREE_GENERATOR_COUNT, programs_executed: ["search", "skills", "debug", "..."] } },
+          agent_action: `${analyzeLiteNote()} ${FREE_GENERATOR_COUNT} free artifacts returned instead of the full bundle.`,
         },
         {
           label: "4 — Reading quota before calling",
@@ -4261,7 +4279,7 @@ export async function handleProbeIntent(
       tool: "iliad_web_research",
       reason: "AXIS-owned SSRF-guarded crawler — scrape a URL to markdown, or crawl a whole domain",
       auth: true,
-      pricing: "$0.10/call standard, $0.05 lite",
+      pricing: toolPriceLine("iliad_web_research"),
     });
   }
   if (/transcri|speech.to.text|audio.*text|stt\b/.test(allTerms)) {
@@ -4269,7 +4287,7 @@ export async function handleProbeIntent(
       tool: "iliad_speech_to_text",
       reason: "AXIS-owned transcription via whisper.cpp — audio in, timestamped text out",
       auth: true,
-      pricing: "$0.03/call standard, $0.01 lite",
+      pricing: toolPriceLine("iliad_speech_to_text"),
     });
   }
   if (/voice.?over|text.to.speech|\btts\b|synthesiz.*(voice|speech|audio)/.test(allTerms)) {
@@ -4277,7 +4295,7 @@ export async function handleProbeIntent(
       tool: "iliad_text_to_speech",
       reason: "AXIS-owned voice synthesis via Piper — text in, audio out",
       auth: true,
-      pricing: "$0.02/call standard, $0.01 lite",
+      pricing: toolPriceLine("iliad_text_to_speech"),
     });
   }
   if (/run.*(code|script|python|snippet)|execute.*code|code.?sandbox/.test(allTerms)) {
@@ -4285,7 +4303,7 @@ export async function handleProbeIntent(
       tool: "iliad_code_sandbox",
       reason: "Ephemeral hardened Docker container — run python/node/bash and get stdout/stderr/exit_code back",
       auth: true,
-      pricing: "$0.05/call standard, $0.02 lite",
+      pricing: toolPriceLine("iliad_code_sandbox"),
     });
   }
   if (/parse.*(pdf|docx|document)|document.*(markdown|extract)/.test(allTerms)) {
@@ -4293,7 +4311,7 @@ export async function handleProbeIntent(
       tool: "iliad_document_parsing",
       reason: "AXIS-owned PDF/DOCX/HTML → Markdown extractor, in-process, no third-party API",
       auth: true,
-      pricing: "$0.02/call standard, $0.01 lite",
+      pricing: toolPriceLine("iliad_document_parsing"),
     });
   }
   if (/send.*email|transactional.?email|email.*(user|customer|notif)/.test(allTerms)) {
@@ -4301,7 +4319,7 @@ export async function handleProbeIntent(
       tool: "iliad_transactional_email",
       reason: "Send a single transactional email via the account's configured ESP",
       auth: true,
-      pricing: "$0.02/call standard, $0.01 lite",
+      pricing: toolPriceLine("iliad_transactional_email"),
     });
   }
   if (/signed.?url|object.?storage|store.*file|upload.*file/.test(allTerms)) {
@@ -4309,7 +4327,7 @@ export async function handleProbeIntent(
       tool: "iliad_object_storage",
       reason: "AXIS-owned signed-URL minter (Cloudflare R2) — pre-signed PUT/GET, account-scoped keys",
       auth: true,
-      pricing: "$0.01/call standard, free lite",
+      pricing: toolPriceLine("iliad_object_storage"),
     });
   }
   if (/embedding|vector.*(search|database|store)/.test(allTerms)) {
@@ -4317,7 +4335,7 @@ export async function handleProbeIntent(
       tool: "iliad_embeddings",
       reason: "Convert text into dense vectors, in-process by default — pairs with iliad_vector_database",
       auth: true,
-      pricing: "$0.05/call standard, $0.02 lite",
+      pricing: toolPriceLine("iliad_embeddings"),
     });
   }
   if (/search.*(my|indexed|own)|bm25|search.*corpus/.test(allTerms)) {
@@ -4325,7 +4343,7 @@ export async function handleProbeIntent(
       tool: "iliad_web_search",
       reason: "BM25 search over YOUR indexed content — not a Google/Bing scraper",
       auth: true,
-      pricing: "$0.01/call standard (search only), free lite",
+      pricing: toolPriceLine("iliad_web_search", " (search only)"),
     });
   }
   if (/analytics|track.*event/.test(allTerms)) {
@@ -4333,7 +4351,7 @@ export async function handleProbeIntent(
       tool: "iliad_analytics",
       reason: "AXIS-owned event capture + aggregation queries (count, distinct users, time-series)",
       auth: true,
-      pricing: "$0.01/call standard, free lite",
+      pricing: toolPriceLine("iliad_analytics"),
     });
   }
   if (/secret|hygiene|committed.*(key|credential)/.test(allTerms)) {
@@ -4349,7 +4367,7 @@ export async function handleProbeIntent(
       tool: "iliad_llm_inference",
       reason: "AXIS-hosted LLM chat completion, fully in-process — no upstream provider",
       auth: true,
-      pricing: "$0.02/call standard, $0.01 lite",
+      pricing: toolPriceLine("iliad_llm_inference"),
     });
   }
   if (/referral.*(code|credit)|earned.*credit/.test(allTerms)) {
