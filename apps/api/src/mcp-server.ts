@@ -757,7 +757,11 @@ async function settleMcpCallInband(
     if (idempotencyKey) await releaseIdempotencyClaim(req);
     return true;                                 // x402 challenge written to res — stop; agent will retry
   }
-  markInbandSettled(req, overageCents);          // paid in-band -> authorize/capture honor it; the amount rides along for the settled-then-error producer (H2.2)
+  // Settled in-band -> authorize/capture honor it. The amount riding along for the
+  // settled-then-error producer (H2.2) is the CASH collected (F9): a trial or
+  // referral free call settles with 0, so a failed tool owes no compensation for
+  // money that was never paid.
+  markInbandSettled(req, result.cashCents ?? 0);
   return false;                                  // proceed to dispatch, which returns the tool result
 }
 

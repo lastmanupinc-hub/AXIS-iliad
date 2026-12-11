@@ -108,7 +108,7 @@ describe("settleOverageCash -> recordSettledPayment (H1 cash settlement persiste
 
     const result = await settleOverageCash(fakeReq(), res, "acc-1", 150, OPTS);
 
-    expect(result).toEqual({ status: 200 });
+    expect(result).toMatchObject({ status: 200 });
     expect(snapshots.recordPaidCall).toHaveBeenCalledWith("acc-1");
     expect(snapshots.recordSettledPayment).toHaveBeenCalledTimes(1);
     expect(snapshots.recordSettledPayment).toHaveBeenCalledWith({
@@ -168,7 +168,7 @@ describe("settleOverageCash -> recordSettledPayment (H1 cash settlement persiste
 
     const result = await settleOverageCash(fakeReq(), res, "acc-4b", 20, OPTS);
 
-    expect(result).toEqual({ status: 200 });
+    expect(result).toMatchObject({ status: 200 });
   });
 
   it("chargeMpp 402 does NOT record a settled payment, but DOES record an x402 challenge event (x402 onboarding Phase 0)", async () => {
@@ -210,7 +210,7 @@ describe("settleOverageCash -> recordSettledPayment (H1 cash settlement persiste
   it("overageCents <= 0 never touches recordSettledPayment", async () => {
     const { res } = makeRes();
     const result = await settleOverageCash(fakeReq(), res, "acc-7", 0, OPTS);
-    expect(result).toEqual({ status: 200 });
+    expect(result).toMatchObject({ status: 200 });
     expect(mpp.chargeMpp).not.toHaveBeenCalled();
     expect(snapshots.recordSettledPayment).not.toHaveBeenCalled();
   });
@@ -219,7 +219,7 @@ describe("settleOverageCash -> recordSettledPayment (H1 cash settlement persiste
     vi.mocked(snapshots.consumeFreeCall).mockResolvedValueOnce(true);
     const { res } = makeRes();
     const result = await settleOverageCash(fakeReq(), res, "acc-8", 150, OPTS);
-    expect(result).toEqual({ status: 200 });
+    expect(result).toMatchObject({ status: 200 });
     expect(mpp.chargeMpp).not.toHaveBeenCalled();
     expect(snapshots.recordSettledPayment).not.toHaveBeenCalled();
   });
@@ -248,7 +248,7 @@ describe("settleOverageCash: enforce-mode wallet success records a paid_fc recei
 
     const result = await settleOverageCash(fakeReq(), res, "acc-9", 150, OPTS);
 
-    expect(result).toEqual({ status: 200 });
+    expect(result).toMatchObject({ status: 200 });
     expect(mpp.chargeMpp).not.toHaveBeenCalled(); // wallet settled it — mppx never ran
     expect(snapshots.recordPaidCall).toHaveBeenCalledWith("acc-9");
     expect(snapshots.recordSettledPayment).toHaveBeenCalledTimes(1);
@@ -275,7 +275,7 @@ describe("settleOverageCash: enforce-mode wallet success records a paid_fc recei
 
     const result = await settleOverageCash(fakeReq(), res, "acc-9b", 150, OPTS);
 
-    expect(result).toEqual({ status: 200 });
+    expect(result).toMatchObject({ status: 200 });
   });
 
   it("a recordPaidCall failure after a successful wallet debit never propagates", async () => {
@@ -284,7 +284,7 @@ describe("settleOverageCash: enforce-mode wallet success records a paid_fc recei
 
     const result = await settleOverageCash(fakeReq(), res, "acc-9c", 150, OPTS);
 
-    expect(result).toEqual({ status: 200 });
+    expect(result).toMatchObject({ status: 200 });
   });
 
   it("wallet 402 (insufficient credits) does NOT record a settled payment", async () => {

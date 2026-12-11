@@ -229,21 +229,21 @@ describe("settleOverageCash — the shared cash tail", () => {
 
   it("nothing owed (overage <= 0) -> 200, never touches the rail", async () => {
     const r = await settleOverageCash(fakeReq(), res, "acc-1", 0, opts);
-    expect(r).toEqual({ status: 200 });
+    expect(r).toEqual({ status: 200, cashCents: 0 }); // F9: no money changed hands
     expect(mpp.chargeMpp).not.toHaveBeenCalled();
   });
 
   it("5th-call-free consumed -> 200, never touches the rail", async () => {
     vi.mocked(snapshots.consumeFreeCall).mockResolvedValue(true);
     const r = await settleOverageCash(fakeReq(), res, "acc-1", 50, opts);
-    expect(r).toEqual({ status: 200 });
+    expect(r).toEqual({ status: 200, cashCents: 0 }); // F9: a free call is not cash
     expect(mpp.chargeMpp).not.toHaveBeenCalled();
   });
 
   it("cash paid (chargeMpp 200) -> 200 and the paid call is recorded", async () => {
     vi.mocked(mpp.chargeMpp).mockResolvedValue({ status: 200 } as never);
     const r = await settleOverageCash(fakeReq(), res, "acc-1", 50, opts);
-    expect(r).toEqual({ status: 200 });
+    expect(r).toEqual({ status: 200, cashCents: 50 }); // F9: real cash
     expect(snapshots.recordPaidCall).toHaveBeenCalledWith("acc-1");
   });
 
@@ -765,6 +765,20 @@ describe("in-band gate + Idempotency-Key: retry of a settled call never re-charg
     const parsed = JSON.parse(res.body) as { result?: { isError?: boolean; _compensation?: { entry_id: string; status: string } } };
     expect(parsed.result?.isError).toBe(true);
     expect(parsed.result?._compensation).toMatchObject({ entry_id: "ce_test_1", status: "owed" });
+  });
+
+  it("F9: a referral free call that then fails owes NO compensation (no cash was collected)", async () => {
+    const req = { headers: {}, socket: {} } as unknown as IncomingMessage;
+    vi.mocked(snapshots.consumeFreeCall).mockResolvedValueOnce(true);
+    const res = fakeRes();
+
+    await handleMcpPost(req, res, undefined, msg);
+
+    expect(mpp.chargeMpp).not.toHaveBeenCalled();
+    expect(snapshots.recordCompensationOwed).not.toHaveBeenCalled();
+    const parsed = JSON.parse(res.body) as { result?: { isError?: boolean; _compensation?: unknown } };
+    expect(parsed.result?.isError).toBe(true);
+    expect(parsed.result?._compensation).toBeUndefined();
   });
 
   it("an UNSETTLED failure records no compensation (nothing was collected)", async () => {

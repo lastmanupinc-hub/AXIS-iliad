@@ -64,7 +64,7 @@ describe("settleOverageCash — free trial short-circuit", () => {
   it("returns {status:200} immediately when the trial is active, for a nonzero overage", async () => {
     vi.mocked(snapshots.isFreeTrialActive).mockReturnValue(true);
     const result = await settleOverageCash(fakeReq(), fakeRes(), "acct-1", 5000, OPTS);
-    expect(result).toEqual({ status: 200 });
+    expect(result).toMatchObject({ status: 200 });
   });
 
   it("never reaches consumeFreeCall, chargeMpp, or the wallet rail when the trial is active", async () => {
@@ -81,7 +81,7 @@ describe("settleOverageCash — free trial short-circuit", () => {
     // trial check must independently short-circuit it, not rely on the
     // caller having already zeroed it out.
     const result = await settleOverageCash(fakeReq(), fakeRes(), "acct-1", 25000, OPTS);
-    expect(result).toEqual({ status: 200 });
+    expect(result).toMatchObject({ status: 200 });
     expect(snapshots.consumeFreeCall).not.toHaveBeenCalled();
   });
 

@@ -333,13 +333,21 @@ async function recordSettlementBookkeepingBestEffort(
   }
 }
 
+/**
+ * The collection outcome. `cashCents` is the money actually collected for a
+ * 200 (bug check F9): the overage on a real wallet debit or mppx settlement,
+ * 0 when the call goes ahead free (trial, nothing owed, a referral free
+ * call). Compensation for a paid-then-failed call is owed only on cash.
+ */
+export type SettleResult = { status: 402 } | { status: 200; cashCents?: number };
+
 export async function settleOverageCash(
   req: IncomingMessage,
   res: ServerResponse,
   accountId: string,
   overageCents: number,
   opts: SettleOptions,
-): Promise<{ status: 402 | 200 } | null> {
+): Promise<SettleResult | null> {
   // Defense-in-depth for the free trial: every upstream caller (chargeWithDiscounts,
   // authorizeMcpToolCredits's consumeUsageCredits) already resolves overageCents to 0
   // during an active trial on its own, so this is normally redundant — but it's the
@@ -347,9 +355,10 @@ export async function settleOverageCash(
   // that a future call site forgetting to route through one of those two doesn't
   // reopen a real charge during the trial. Checked before even the pre-existing
   // overageCents<=0 short-circuit below.
-  if (isFreeTrialActive()) return { status: 200 };
-  if (overageCents <= 0) return { status: 200 };
-  if (await consumeFreeCall(accountId)) return { status: 200 };
+  // These three go ahead without money changing hands: cashCents 0 (F9).
+  if (isFreeTrialActive()) return { status: 200, cashCents: 0 };
+  if (overageCents <= 0) return { status: 200, cashCents: 0 };
+  if (await consumeFreeCall(accountId)) return { status: 200, cashCents: 0 };
 
   const wm = paidWalletMode();
   if (wm !== "off" && isPaidConfigured()) {
@@ -361,6 +370,7 @@ export async function settleOverageCash(
         // sees the wallet rail. No external reference is available from the
         // debit response today; the per-call idempotency key stays internal.
         await recordSettlementBookkeepingBestEffort(accountId, overageCents, opts, "paid_fc", undefined);
+        return { status: 200, cashCents: overageCents };
       } else if (w.status === 402) {
         await recordFunnelChallenge(accountId, opts);
       }
@@ -373,6 +383,7 @@ export async function settleOverageCash(
   if (result && result.status === 200) {
     const { provider, external_receipt } = parsePaymentReceipt(res);
     await recordSettlementBookkeepingBestEffort(accountId, overageCents, opts, provider, external_receipt);
+    return { status: 200, cashCents: overageCents };
   } else if (result && result.status === 402) {
     await recordFunnelChallenge(accountId, opts);
   }

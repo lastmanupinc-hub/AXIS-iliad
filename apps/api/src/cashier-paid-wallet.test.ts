@@ -263,7 +263,7 @@ describe("enforce mode — sufficient balance", () => {
     const { res } = makeRes();
     const result = await settleOverageCash(fakeReq(), res, "acc-1", 150, OPTS);
 
-    expect(result).toEqual({ status: 200 });
+    expect(result).toMatchObject({ status: 200 });
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     const [url, init] = fetchSpy.mock.calls[0];
     expect(String(url)).toBe("https://paid.test/v1/trust-fabric/billing/wallet/acc-1/debit");
@@ -414,7 +414,7 @@ describe("existing short-circuits still run BEFORE the wallet branch, even in en
     Object.assign(process.env, PAID_ENV, { PAID_WALLET_MODE: "enforce" });
     const { res } = makeRes();
     const result = await settleOverageCash(fakeReq(), res, "acc-1", 0, OPTS);
-    expect(result).toEqual({ status: 200 });
+    expect(result).toMatchObject({ status: 200 });
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
@@ -423,7 +423,7 @@ describe("existing short-circuits still run BEFORE the wallet branch, even in en
     vi.mocked(snapshots.consumeFreeCall).mockResolvedValueOnce(true);
     const { res } = makeRes();
     const result = await settleOverageCash(fakeReq(), res, "acc-1", 150, OPTS);
-    expect(result).toEqual({ status: 200 });
+    expect(result).toMatchObject({ status: 200 });
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
@@ -502,6 +502,6 @@ describe("MTL guard — non-owner-entity accounts never reach the FC wallet rail
     const result = await settleOverageCash(fakeReq(), res, "x-axis-acc", 150, OPTS);
 
     expect(fetchSpy).toHaveBeenCalledOnce();
-    expect(result).toEqual({ status: 200 });
+    expect(result).toMatchObject({ status: 200 });
   });
 });
