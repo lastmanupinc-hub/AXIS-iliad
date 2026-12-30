@@ -137,16 +137,19 @@ export async function getSubscriptionPurchaseBySession(
  */
 export async function getLastSucceededPurchase(
   account_id: string,
-): Promise<{ purchase_id: string; kind: "plan" | "credits"; succeeded_at: string } | undefined> {
-  const row = await sql.one<{ purchase_id: string; kind: "plan" | "credits"; succeeded_at: string }>(
+): Promise<{ purchase_id: string; kind: "plan" | "credits" | "kit"; succeeded_at: string } | undefined> {
+  const row = await sql.one<{ purchase_id: string; kind: "plan" | "credits" | "kit"; succeeded_at: string }>(
     `SELECT purchase_id, kind, succeeded_at FROM (
        SELECT purchase_id, 'plan' AS kind, succeeded_at FROM subscription_purchases
         WHERE account_id = ? AND status = 'succeeded' AND succeeded_at IS NOT NULL
        UNION ALL
        SELECT purchase_id, 'credits' AS kind, succeeded_at FROM credit_pack_purchases
         WHERE account_id = ? AND status = 'succeeded' AND succeeded_at IS NOT NULL
+       UNION ALL
+       SELECT purchase_id, 'kit' AS kind, succeeded_at FROM kit_purchases
+        WHERE account_id = ? AND status = 'succeeded' AND succeeded_at IS NOT NULL
      ) p ORDER BY succeeded_at DESC LIMIT 1`,
-    [account_id, account_id],
+    [account_id, account_id, account_id],
   );
   return row ?? undefined;
 }

@@ -1528,6 +1528,21 @@ export function buildOpenApiSpec(): OpenApiSpec {
       "/v1/credits/topup": {
         post: { summary: "Purchase a one-time credit top-up", operationId: "topupCredits", tags: ["Billing"], security: [{ apiKey: [] }], responses: { 200: { description: "Top-up initiated" }, 401: { description: "Authentication required" }, 402: { description: "Payment required" } } },
       },
+      "/v1/kits": {
+        get: { summary: "List purchasable digital kits", operationId: "listKits", tags: ["Billing"], responses: { 200: { description: "Kit catalog" } } },
+      },
+      "/v1/kits/checkout": {
+        post: { summary: "Start a one-time PAI'D checkout for a digital kit", operationId: "checkoutKit", tags: ["Billing"], security: [{ apiKey: [] }], responses: { 200: { description: "Hosted checkout session created" }, 400: { description: "Unknown product_id" }, 401: { description: "Authentication required" }, 503: { description: "Kit file or payment processor not configured" } } },
+      },
+      "/v1/kits/purchases": {
+        get: { summary: "List the account's kit purchases", operationId: "listKitPurchases", tags: ["Billing"], security: [{ apiKey: [] }], responses: { 200: { description: "Kit purchase history" }, 401: { description: "Authentication required" } } },
+      },
+      "/v1/kits/download": {
+        get: { summary: "Download a purchased kit zip with a signed, expiring token", operationId: "downloadKit", tags: ["Billing"], responses: { 200: { description: "ZIP archive", content: { "application/zip": { schema: { type: "string", format: "binary" } } } }, 401: { description: "Invalid or expired download token" }, 403: { description: "Kit purchase required" }, 503: { description: "Kit file not configured" } } },
+      },
+      "/v1/kits/{product_id}/download-link": {
+        post: { summary: "Mint a signed, expiring download URL for a paid kit buyer", operationId: "createKitDownloadLink", tags: ["Billing"], security: [{ apiKey: [] }], responses: { 200: { description: "Signed download URL" }, 401: { description: "Authentication required" }, 403: { description: "Kit purchase required" }, 404: { description: "Unknown kit" }, 503: { description: "Kit file or download signing not configured" } } },
+      },
       "/v1/admin/mcp-usage": {
         get: { summary: "Admin: MCP tool usage metrics", operationId: "getAdminMcpUsage", tags: ["Admin"], security: [{ apiKey: [] }], responses: { 200: { description: "MCP usage metrics" }, 403: { description: "Admin access required" } } },
       },

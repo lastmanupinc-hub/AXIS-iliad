@@ -134,6 +134,13 @@ import { handleArchitectureDriftWebhook } from "./architecture-drift-webhook.js"
 import { handlePaidSubscribe, handlePaidConfig, handlePaidWebhook } from "./paid-handlers.js";
 import { handleListCreditPacks, handleCreateCreditTopup, handleListMyPurchases } from "./credit-pack-handlers.js";
 import {
+  handleListKits,
+  handleCreateKitCheckout,
+  handleListMyKitPurchases,
+  handleCreateKitDownloadLink,
+  handleDownloadKit,
+} from "./kit-handlers.js";
+import {
   handleCreateProspect,
   handleEnrichProspect,
   handleAppendEvent,
@@ -574,6 +581,13 @@ router.get("/v1/account/fleet", handleGetFleet);
 router.get("/v1/credits/packs", handleListCreditPacks);
 router.post("/v1/credits/topup", handleCreateCreditTopup);
 router.get("/v1/credits/purchases", handleListMyPurchases);
+
+// Digital kits (one-time PAI'D checkout + signed download)
+router.get("/v1/kits", handleListKits);
+router.post("/v1/kits/checkout", handleCreateKitCheckout);
+router.get("/v1/kits/purchases", handleListMyKitPurchases);
+router.get("/v1/kits/download", handleDownloadKit);
+router.post("/v1/kits/:product_id/download-link", handleCreateKitDownloadLink);
 
 // Plans & Funnel
 router.get("/v1/plans", handleGetPlans);

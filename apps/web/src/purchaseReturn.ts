@@ -9,7 +9,7 @@ import { getLastPurchase, type LastPurchase } from "./api.ts";
 import { sendKeyEvent } from "./keyEvents.ts";
 
 const COUNTED_KEY = "axis_counted_purchases";
-const RETURN_MARKERS: Array<[string, string]> = [["paid_checkout", "success"], ["topup", "success"]];
+const RETURN_MARKERS: Array<[string, string]> = [["paid_checkout", "success"], ["topup", "success"], ["kit_checkout", "success"]];
 
 /** The return markers the current URL carries, removed from it; true when the page is a checkout's success return. */
 export function takeReturnMarker(loc: Location = window.location, hist: History = window.history): boolean {
@@ -18,6 +18,7 @@ export function takeReturnMarker(loc: Location = window.location, hist: History 
   if (!hit) return false;
   for (const [k] of RETURN_MARKERS) params.delete(k);
   params.delete("pack");
+  params.delete("kit_checkout");
   const q = params.toString();
   hist.replaceState({}, "", loc.pathname + (q ? `?${q}` : "") + loc.hash);
   return true;

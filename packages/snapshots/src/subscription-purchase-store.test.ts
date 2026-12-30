@@ -124,6 +124,20 @@ describe("the account's newest succeeded purchase (taskgate T201: the web counts
     expect(credits?.purchase_id).not.toBe(plan?.purchase_id);
   });
 
+  it("reports a succeeded kit purchase as kind kit", async () => {
+    const { recordPendingKitPurchase, markKitPurchaseSucceeded } = await import("./kit-purchase-store.js");
+    const acct = await createAccount("Kit", "kit-last@example.com", "free");
+    await recordPendingKitPurchase({
+      account_id: acct.account_id,
+      product_id: "crawler-visibility-kit",
+      price_cents: 2900,
+      paid_session_id: "sess_last_kit",
+    });
+    await markKitPurchaseSucceeded("sess_last_kit", "pi_last_kit");
+    const kit = await getLastSucceededPurchase(acct.account_id);
+    expect(kit?.kind).toBe("kit");
+  });
+
   it("never reports another account's purchase", async () => {
     const a = await createAccount("A", "a-last@example.com", "free");
     const b = await createAccount("B", "b-last@example.com", "free");

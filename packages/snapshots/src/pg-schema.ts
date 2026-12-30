@@ -1050,6 +1050,28 @@ CREATE INDEX IF NOT EXISTS idx_oauth_handoff_codes_expires ON oauth_handoff_code
     name: "oauth_handoff_codes_nonce",
     sql: `ALTER TABLE oauth_handoff_codes ADD COLUMN IF NOT EXISTS nonce_hash TEXT;`,
   },
+  {
+    // One-shot digital-kit purchases (Crawler Visibility Kit) via PAI'D.
+    // Same pending -> succeeded shape as credit_pack_purchases, keyed by
+    // paid_session_id so a webhook retry cannot grant twice. No tier change.
+    version: 53,
+    name: "kit_purchases",
+    sql: `CREATE TABLE IF NOT EXISTS kit_purchases (
+  purchase_id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(account_id),
+  product_id TEXT NOT NULL,
+  price_cents INTEGER NOT NULL,
+  paid_session_id TEXT,
+  paid_payment_intent_id TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL,
+  succeeded_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_kit_purchases_account ON kit_purchases(account_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_kit_purchases_session ON kit_purchases(paid_session_id) WHERE paid_session_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_kit_purchases_status ON kit_purchases(status);
+CREATE INDEX IF NOT EXISTS idx_kit_purchases_owner ON kit_purchases(account_id, product_id, status);`,
+  },
 ];
 
 /**

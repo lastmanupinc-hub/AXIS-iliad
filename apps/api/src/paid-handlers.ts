@@ -35,6 +35,7 @@ import {
   logTierChange,
   trackEvent,
   markPurchaseSucceeded,
+  markKitPurchaseSucceeded,
   PLAN_CATALOG,
   recordPendingSubscription,
   markSubscriptionSucceeded,
@@ -591,6 +592,53 @@ export async function handlePaidWebhook(
       handled: true,
       credit_topup: Boolean(granted),
       credits: granted?.credits ?? 0,
+    });
+    return;
+  }
+
+  // Digital-kit purchase fulfilment — a one-shot purchase, not a tier change.
+  // MUST return before the tier path below: checkout.session.completed with
+  // no plan_id/tier currently defaults the account to "paid".
+  if (eventType === "checkout.session.completed" && meta.type === "axis_kit_purchase") {
+    const sessionId =
+      (typeof obj.id === "string" && obj.id) ||
+      (typeof obj.session_id === "string" ? obj.session_id : "");
+    const paymentIntentId = typeof obj.payment_intent === "string" ? obj.payment_intent : undefined;
+    if (!sessionId) {
+      sendJSON(res, 200, { received: true, event: eventType, handled: false, reason: "no_session_id" });
+      return;
+    }
+    const granted = await markKitPurchaseSucceeded(sessionId, paymentIntentId);
+    if (granted) {
+      try {
+        await recordSettledPayment({
+          account_id: granted.account_id,
+          tool: granted.product_id,
+          amount_cents: granted.price_cents,
+          currency: "USD",
+          provider: "paid_fc",
+          external_receipt: paymentIntentId,
+        });
+      } catch (err) {
+        log("error", "kit_purchase_settlement_bookkeeping_failed", {
+          event: eventType,
+          account_id: granted.account_id,
+          error: (err as Error).message,
+        });
+      }
+      void trackEvent(granted.account_id, "upgrade_completed", "conversion", {
+        kind: "kit_purchase",
+        product_id: granted.product_id,
+        price_cents: String(granted.price_cents),
+        session_id: sessionId,
+      }).catch(() => {});
+    }
+    sendJSON(res, 200, {
+      received: true,
+      event: eventType,
+      handled: true,
+      kit_purchase: Boolean(granted),
+      product_id: granted?.product_id ?? (typeof meta.product_id === "string" ? meta.product_id : null),
     });
     return;
   }

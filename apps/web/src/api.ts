@@ -1445,7 +1445,7 @@ export async function resendVerification(): Promise<{ status: string; email?: st
  *  purchase from, never the checkout's return URL (AXIS Launch taskgate T201, 2026-11-06). */
 export interface LastPurchase {
   purchase_id: string;
-  kind: "plan" | "credits";
+  kind: "plan" | "credits" | "kit";
   succeeded_at: string;
 }
 
@@ -1710,6 +1710,59 @@ export interface CreditPurchase {
 
 export async function listMyCreditPurchases(): Promise<{ purchases: CreditPurchase[] }> {
   return fetchJSON("/v1/credits/purchases");
+}
+
+// ─── Digital kits (Crawler Visibility Kit, one-time via PAI'D) ──
+export interface KitCatalogItem {
+  product_id: string;
+  name: string;
+  description: string;
+  price_cents: number;
+  filename: string;
+}
+
+export interface KitCheckoutSession {
+  checkout_url: string;
+  session_id: string;
+  product_id: string;
+  price_cents: number;
+}
+
+export interface KitPurchase {
+  purchase_id: string;
+  product_id: string;
+  price_cents: number;
+  status: "pending" | "succeeded";
+  created_at: string;
+  succeeded_at: string | null;
+}
+
+export interface KitDownloadLink {
+  download_url: string;
+  expires_at: string;
+  filename: string;
+  product_id: string;
+}
+
+export async function listKits(): Promise<{ kits: KitCatalogItem[]; delivery_configured: boolean }> {
+  return fetchJSON("/v1/kits");
+}
+
+export async function createKitCheckout(productId: string): Promise<KitCheckoutSession> {
+  return fetchJSON("/v1/kits/checkout", {
+    method: "POST",
+    body: JSON.stringify({ product_id: productId }),
+  });
+}
+
+export async function listMyKitPurchases(): Promise<{ purchases: KitPurchase[] }> {
+  return fetchJSON("/v1/kits/purchases");
+}
+
+export async function createKitDownloadLink(productId: string): Promise<KitDownloadLink> {
+  return fetchJSON(`/v1/kits/${encodeURIComponent(productId)}/download-link`, {
+    method: "POST",
+  });
 }
 
 // ─── Seats API ──────────────────────────────────────────────────

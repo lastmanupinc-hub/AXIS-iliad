@@ -160,6 +160,7 @@ export const ENV_SPEC: EnvSpec[] = [
   { key: "AXIS_WEB_URL", required: false, type: "string", default: "http://localhost:3000", description: "Base URL of the web dashboard, used to build redirect/callback links (OAuth login return, credit-pack purchase links) when a more specific override isn't set." },
   { key: "PAID_PUBLIC_APP_URL", required: false, type: "string", description: "Preferred public URL for PAI'D-facing redirect links; checked before falling back to AXIS_WEB_URL." },
   { key: "PAID_WALLET_OWNER_ACCOUNT_IDS", required: false, type: "string", description: "Comma-separated list of account IDs treated as PAI'D wallet owners for cashier/settlement purposes." },
+  { key: "CRAWLER_VISIBILITY_KIT_ZIP_PATH", required: false, type: "string", description: "Filesystem path to the built Crawler Visibility Kit zip served to paid buyers. The zip is private product content and is not stored in this public repo. Unset or missing file ⇒ kit checkout and download return 503." },
 
   // Test-harness internals (not for manual configuration; documented so no
   // process.env read in this codebase is undocumented)
