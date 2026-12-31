@@ -339,6 +339,19 @@ export {
   listPurchasesByAccount,
 } from "./credit-pack-store.js";
 
+// One-shot digital-kit purchases (Crawler Visibility Kit) routed through PAI'D.
+export type { KitPurchase, KitPurchaseStatus, KitCatalogEntry } from "./kit-purchase-store.js";
+export {
+  CRAWLER_VISIBILITY_KIT,
+  listKitCatalog,
+  getKitProduct,
+  recordPendingKitPurchase,
+  markKitPurchaseSucceeded,
+  getKitPurchaseBySession,
+  listKitPurchasesByAccount,
+  accountOwnsKit,
+} from "./kit-purchase-store.js";
+
 // money_01 — subscription checkouts, tracked so their settlement is joinable
 // and a webhook can write a real payment_receipts row for real subscription money.
 export type { SubscriptionPurchase, SubscriptionPurchaseStatus } from "./subscription-purchase-store.js";

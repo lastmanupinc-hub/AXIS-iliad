@@ -71,3 +71,7 @@ apps/cli/.tsc-out/
 
 # IndexNow: the live pages as they were before a web deploy (scripts/ship.sh web)
 .indexnow-before.json
+
+# Paid Crawler Visibility Kit zip — private product content, never commit to this public repo.
+crawler-visibility-kit-v*.zip
+/private/

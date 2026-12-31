@@ -1,13 +1,26 @@
 import { useState, useEffect } from "react";
-import { getPlans, getPaidConfig, getAccount, type PlanDefinition, type PlanFeature, type BillingTier } from "../api.ts";
+import {
+  getPlans,
+  getPaidConfig,
+  getAccount,
+  listKits,
+  createKitCheckout,
+  listMyKitPurchases,
+  createKitDownloadLink,
+  type PlanDefinition,
+  type PlanFeature,
+  type BillingTier,
+  type KitCatalogItem,
+} from "../api.ts";
 import { Callout } from "../components/primitives/index.ts";
+import type { SignUpTrigger } from "../components/SignUpModal.tsx";
 // Single-source counts (WO-F5) — never inline these numbers.
 import { PROGRAM_COUNT } from "../config.ts";
 
 interface Props {
   loggedIn: boolean;
   onSelectPlan: () => void;
-  onRequireLogin?: () => void;
+  onRequireLogin?: (trigger?: SignUpTrigger) => void;
 }
 
 function formatPrice(cents: number): string {
@@ -31,6 +44,11 @@ export function PlansPage({ loggedIn, onSelectPlan, onRequireLogin }: Props) {
   // effort, not gating the button: an account this reads wrong for still
   // sees a real checkout, just without the warning.
   const [accountTier, setAccountTier] = useState<BillingTier | null>(null);
+  const [kit, setKit] = useState<KitCatalogItem | null>(null);
+  const [kitOwned, setKitOwned] = useState(false);
+  const [kitBusy, setKitBusy] = useState(false);
+  const [kitMessage, setKitMessage] = useState<string | null>(null);
+  const [kitDownloadUrl, setKitDownloadUrl] = useState<string | null>(null);
 
   async function handlePlanSelect(planId: string) {
     // H-Phase-A cycle 19: re-entrancy guard — checkoutLoading is a single
@@ -107,6 +125,102 @@ export function PlansPage({ loggedIn, onSelectPlan, onRequireLogin }: Props) {
       .then((account) => setAccountTier(account.tier))
       .catch(() => {}); // best-effort warning only — never blocks checkout on a failed read
   }, [loggedIn]);
+
+  useEffect(() => {
+    listKits()
+      .then((data) => {
+        const found = Array.isArray(data.kits)
+          ? data.kits.find((k) => k.product_id === "crawler-visibility-kit") ?? data.kits[0] ?? null
+          : null;
+        setKit(found);
+      })
+      .catch(() => {
+        setKit({
+          product_id: "crawler-visibility-kit",
+          name: "Crawler Visibility Kit",
+          description: "Playbook, 5 configs and a CI check to get your content into the HTML that GPTBot, ClaudeBot and PerplexityBot actually read.",
+          price_cents: 2900,
+          filename: "crawler-visibility-kit.zip",
+        });
+      });
+  }, []);
+
+  useEffect(() => {
+    if (!loggedIn) {
+      setKitOwned(false);
+      return;
+    }
+    listMyKitPurchases()
+      .then((data) => {
+        const owned = Array.isArray(data.purchases)
+          && data.purchases.some((p) => p.product_id === "crawler-visibility-kit" && p.status === "succeeded");
+        setKitOwned(owned);
+      })
+      .catch(() => {});
+  }, [loggedIn]);
+
+  useEffect(() => {
+    if (!loggedIn) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("kit_checkout") !== "success") return;
+    let cancelled = false;
+    let tries = 0;
+    const poll = () => {
+      listMyKitPurchases()
+        .then((data) => {
+          if (cancelled) return;
+          const owned = Array.isArray(data.purchases)
+            && data.purchases.some((p) => p.product_id === "crawler-visibility-kit" && p.status === "succeeded");
+          if (owned) {
+            setKitOwned(true);
+            setKitMessage("Payment received. Your download is ready.");
+            return;
+          }
+          tries += 1;
+          if (tries < 12) window.setTimeout(poll, 2500);
+          else setKitMessage("Payment is confirming. Refresh this page in a moment to download the kit.");
+        })
+        .catch(() => {
+          if (!cancelled) setKitMessage("Payment is confirming. Refresh this page in a moment to download the kit.");
+        });
+    };
+    poll();
+    return () => { cancelled = true; };
+  }, [loggedIn]);
+
+  async function handleBuyKit() {
+    if (kitBusy) return;
+    if (!loggedIn) {
+      if (onRequireLogin) onRequireLogin("kit-purchase");
+      else onSelectPlan();
+      return;
+    }
+    setKitBusy(true);
+    setCheckoutError(null);
+    setKitMessage(null);
+    try {
+      const session = await createKitCheckout(kit?.product_id ?? "crawler-visibility-kit");
+      window.location.href = session.checkout_url;
+    } catch (err) {
+      setCheckoutError(err instanceof Error ? err.message : "Checkout is temporarily unavailable — please try again shortly.");
+      setKitBusy(false);
+    }
+  }
+
+  async function handleDownloadKit() {
+    if (kitBusy) return;
+    setKitBusy(true);
+    setKitMessage(null);
+    try {
+      const link = await createKitDownloadLink(kit?.product_id ?? "crawler-visibility-kit");
+      setKitDownloadUrl(link.download_url);
+      window.location.href = link.download_url;
+    } catch (err) {
+      setKitMessage(err instanceof Error ? err.message : "Download is temporarily unavailable.");
+    } finally {
+      setKitBusy(false);
+    }
+  }
 
   if (loading) {
     return (
@@ -274,6 +388,53 @@ export function PlansPage({ loggedIn, onSelectPlan, onRequireLogin }: Props) {
             )}          </div>
         ))}
       </div>
+
+      {kit && (
+        <div className="card" style={{ maxWidth: 640, margin: "0 auto 32px" }}>
+          <h2 style={{ fontSize: "1.25rem", fontWeight: 600, marginBottom: 8 }}>{kit.name}</h2>
+          <p style={{ color: "var(--text-muted)", fontSize: "0.875rem", marginBottom: 12 }}>
+            {kit.description}
+          </p>
+          <div style={{ fontSize: "2rem", fontWeight: 700, marginBottom: 4 }}>
+            {formatPrice(kit.price_cents)}
+          </div>
+          <p style={{ color: "var(--text-muted)", fontSize: "0.75rem", marginBottom: 16 }}>
+            One-time purchase. Does not change your Iliad plan.
+          </p>
+          {kitMessage && (
+            <div style={{ marginBottom: 12 }}>
+              <Callout tone="success">{kitMessage}</Callout>
+            </div>
+          )}
+          {kitOwned ? (
+            <button
+              className="btn btn-primary"
+              style={{ width: "100%", justifyContent: "center" }}
+              onClick={() => { void handleDownloadKit(); }}
+              disabled={kitBusy}
+            >
+              {kitBusy ? "Preparing download…" : "Download the kit"}
+            </button>
+          ) : (
+            <button
+              className="btn btn-primary"
+              style={{ width: "100%", justifyContent: "center" }}
+              onClick={() => { void handleBuyKit(); }}
+              disabled={kitBusy || checkoutLoading !== null}
+            >
+              {kitBusy ? "Redirecting to checkout…" : loggedIn ? "Buy the kit" : "Sign in to buy the kit"}
+            </button>
+          )}
+          {kitDownloadUrl && (
+            <p style={{ marginTop: 12, fontSize: "0.8125rem" }}>
+              <a href={kitDownloadUrl}>Download link (expires in 15 minutes)</a>
+            </p>
+          )}
+          <p style={{ color: "var(--text-muted)", fontSize: "0.72rem", textAlign: "center", margin: "8px 0 0", lineHeight: 1.5 }}>
+            Payments processed securely by PAI'D. This is a one-time $29 charge for the kit zip.
+          </p>
+        </div>
+      )}
 
       {features.length > 0 && (
         <div className="card">

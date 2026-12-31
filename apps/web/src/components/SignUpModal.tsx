@@ -20,7 +20,7 @@ const FOCUSABLE_SELECTOR = 'button, a[href], input, select, textarea, [tabindex]
 // ready for the next SignUpModal-driven quota gate (e.g. the WO-P15
 // playground's anon rate-limit meter) without inventing dead UI now.
 
-export type SignUpTrigger = "generic" | "save-project" | "paid-program" | "quota";
+export type SignUpTrigger = "generic" | "save-project" | "paid-program" | "quota" | "kit-purchase";
 
 const TRIGGER_COPY: Record<SignUpTrigger, { title: string; body: string }> = {
   generic: {
@@ -38,6 +38,10 @@ const TRIGGER_COPY: Record<SignUpTrigger, { title: string; body: string }> = {
   quota: {
     title: "You've hit the free usage limit",
     body: "Sign up free for higher limits, then retry.",
+  },
+  "kit-purchase": {
+    title: "Sign in to buy the kit",
+    body: "Create a free account first, then buy the Crawler Visibility Kit. This purchase does not change your Iliad plan.",
   },
 };
 

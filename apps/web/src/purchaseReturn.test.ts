@@ -45,6 +45,12 @@ describe("takeReturnMarker", () => {
     expect(takeReturnMarker()).toBe(true);
     expect(window.location.pathname + window.location.search + window.location.hash).toBe("/account?tab=usage#top");
   });
+
+  it("scrubs the kit checkout success marker", () => {
+    window.history.replaceState({}, "", "/?kit_checkout=success#plans");
+    expect(takeReturnMarker()).toBe(true);
+    expect(window.location.search).toBe("");
+  });
 });
 
 describe("countPurchaseOnReturn", () => {

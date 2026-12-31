@@ -129,3 +129,49 @@ describe("PlansPage — concurrent plan selection (H-Phase-A cycle 19)", () => {
     await waitFor(() => expect(sessionStorage.getItem("axis_paid_plan")).toBe("pro"));
   });
 });
+
+describe("PlansPage — Crawler Visibility Kit", () => {
+  const KIT = {
+    kits: [{
+      product_id: "crawler-visibility-kit",
+      name: "Crawler Visibility Kit",
+      description: "Playbook, 5 configs and a CI check.",
+      price_cents: 2900,
+      filename: "crawler-visibility-kit.zip",
+    }],
+    delivery_configured: true,
+  };
+
+  it("shows a Buy the kit entry for the $29 one-time product", async () => {
+    stubFetch([["/v1/plans", PLANS], ["/v1/kits", KIT]]);
+    render(<PlansPage loggedIn={false} onSelectPlan={() => {}} />);
+    await waitFor(() => expect(screen.getByText("Crawler Visibility Kit")).toBeTruthy());
+    expect(screen.getByText("$29")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Sign in to buy the kit/ })).toBeTruthy();
+  });
+
+  it("asks the login gate for kit-purchase copy when a signed-out visitor buys the kit", async () => {
+    const onRequireLogin = vi.fn();
+    stubFetch([["/v1/plans", PLANS], ["/v1/kits", KIT]]);
+    render(<PlansPage loggedIn={false} onSelectPlan={() => {}} onRequireLogin={onRequireLogin} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: /Sign in to buy the kit/ })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /Sign in to buy the kit/ }));
+    expect(onRequireLogin).toHaveBeenCalledWith("kit-purchase");
+  });
+
+  it("starts a kit checkout for a signed-in buyer", async () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, href: "http://localhost/#plans", set href(v: string) { assign(v); } });
+    stubFetch([
+      ["/v1/plans", PLANS],
+      ["/v1/kits/purchases", { purchases: [] }],
+      ["/v1/kits/checkout", { checkout_url: "https://pay.paid.test/kit", session_id: "cs_kit", product_id: "crawler-visibility-kit", price_cents: 2900 }],
+      ["/v1/kits", KIT],
+      ["/v1/account", { account: { account_id: "a1", name: "T", email: "t@x.com", tier: "free", created_at: "2026-01-01" } }],
+    ]);
+    render(<PlansPage loggedIn={true} onSelectPlan={() => {}} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: /Buy the kit/ })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /Buy the kit/ }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://pay.paid.test/kit"));
+  });
+});
